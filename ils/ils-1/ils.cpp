@@ -7,62 +7,81 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <x86intrin.h>
+#include <immintrin.h>
+#include <utility>
 
 #define DEBUG
 
-#define _and _mm_and_si128
-#define _sub _mm_sub_epi32
-#define _add _mm_add_epi32
-#define _load _mm_load_si128
-#define _set _mm_set1_epi32
-#define _eq _mm_cmpeq_epi32
-#define _max _mm_max_epi32
-#define _store _mm_store_si128
-#define _xor _mm_xor_si128
+typedef __m256i V;
+constexpr int L = 16;
 
-using namespace std;
+#define _load   _mm256_load_si256
+#define _store  _mm256_store_si256
+#define _set    _mm256_set1_epi16
+#define _eq     _mm256_cmpeq_epi16
+#define _add    _mm256_add_epi16
+#define _sub    _mm256_sub_epi16
+#define _max    _mm256_max_epu16   
 
 #ifdef DEBUG
-long long A = chrono::steady_clock::now().time_since_epoch().count();
+long long A = std::chrono::steady_clock::now().time_since_epoch().count();
 #endif
 
-const double zero = 1e-2, red = 0.99, cte = 0.3;
-const int MAX_ITER = 100;
-const int MAX_VEZES = MAX_ITER / 10;
+constexpr double zero = 1e-2, red = 0.99, cte = 0.3;
+constexpr int MAX_ITER = 100;
+constexpr int MAX_VEZES = MAX_ITER / 10;
 
-default_random_engine gen(chrono::steady_clock::now().time_since_epoch().count());
-uniform_real_distribution<double> p(0, 1);
-uniform_int_distribution<int> rnd_pos, rnd_word;
+std::mt19937 gen(std::chrono::steady_clock::now().time_since_epoch().count());
+std::uniform_real_distribution<double> p(0, 1);
+std::uniform_int_distribution<int> rnd_pos, rnd_word;
 
-int n, m, k, l, a, *w;
+int n, m, k, l, a;
 char *word;
-vector<char> alpha;
+unsigned short *w;
+std::vector<char> alpha;
 
-void load(const char* filename) {
-	fstream fs(filename, ios_base :: in);
+static int check(const char* s) {
+    int best = 0;
+    for (int i = 0; i < n; ++i) {
+        int d = 0;
+        for (int j = 0; j < m; ++j) d += (word[j * l + i] != s[j]);
+        best = std::max(best, d);
+    }
+    return best;
+}
+
+static inline int hmax(V v) {
+    __m128i a = _mm_max_epu16(_mm256_castsi256_si128(v),
+                              _mm256_extracti128_si256(v, 1));
+    a = _mm_xor_si128(a, _mm_set1_epi16(-1));
+    a = _mm_minpos_epu16(a);
+    return 0xFFFF ^ (_mm_cvtsi128_si32(a) & 0xFFFF);
+}
+
+static void load(const char* filename) {
+	std::fstream fs(filename, std::ios_base::in);
 	
 	if(!fs.is_open()) {
-		cout << "nao foi aberto\n";
+		std::cout << "nao foi aberto\n";
 		exit(0);
 	}
 	
 	fs >> a >> n >> m;
 
 	alpha.resize(a);
-	k = m + (16 - m % 16) % 16;
-	l = n + (4 - n % 4) % 4;
+	k = m + (32 - m % 32) % 32;
+	l = n + (L  - n % L ) % L;
 
 	word = new char[l * m];
-	posix_memalign((void**)&w, 16, l * m * sizeof(int));
+	std::ignore = posix_memalign((void**)&w, 32, l * m * sizeof(unsigned short));
 
 	memset(word, 0, sizeof(char) * m * l);
-	memset(w, 0, sizeof(int) * m * l);
+	memset(w, 0, sizeof(unsigned short) * m * l);
 
 	for(int i = 0; i < a; ++i) fs >> alpha[i];
 	
 	for(int i = 0; i < n; ++i) {
-		string s;
+		std::string s;
 		fs >> s;
 		for(int j = 0; j < m; ++j) w[j * l + i] = word[j * l + i] = s[j];
 	}
@@ -70,85 +89,98 @@ void load(const char* filename) {
 	fs.close();
 }
 
-void solucao_inicial(char* s) {
+static inline void solucao_inicial(char* s) {
 	for(int i = 0; i < m; ++i) s[i] = word[i * l + rnd_word(gen)];
 }
 
-void copy(char* dest, char *src, int n) {
-	for(int i = 0; i < n; i += 16) _store((__m128i*)&dest[i], _load((__m128i*)&src[i]));
+static inline void copy_chars(char* dest, const char* src, int cnt) {
+    for (int i = 0; i < cnt; i += 32)
+        _store((V*)&dest[i], _load((const V*)&src[i]));
 }
 
 char *tmp0, *tmp1;
-int *dist;
+unsigned short *dist;
 
-int SA(char* s) {
-	double T = 10;
-	int bestfit, fitness = 0, val[4] __attribute__((aligned (16)));
+static inline int eval_move(int pos, char from, char to) {
+    V FROM = _set(from), TO = _set(to), MX = _mm256_setzero_si256();
+    const unsigned short* row = &w[pos * l];
+    for (int i = 0; i < l; i += L) {
+        V D = _load((const V*)(row + i));
+        V d = _add(_load((V*)&dist[i]), _sub(_eq(TO, D), _eq(FROM, D)));
+        MX = _max(MX, d);
+    }
+    return hmax(MX);
+}
+
+static inline void apply_move(int pos, char from, char to) {
+    V FROM = _set((unsigned short)from), TO = _set((unsigned short)to);
+    const unsigned short* row = &w[pos * l];
+    for (int i = 0; i < l; i += L) {
+        V D = _load((const V*)(row + i));
+        V d = _load((V*)&dist[i]);
+        _store((V*)&dist[i], _add(d, _sub(_eq(TO, D), _eq(FROM, D))));
+    }
+}
+
+static int SA(char* s) {
+	double T = 0.1;
+	int fitness = 0;
 	
-	copy(tmp1, s, m);
+	copy_chars(tmp1, s, m);
 
-	__m128i ZERO = _set(0), ONE = _set(1);
-	for(int i = 0; i < n; i += 4) _store((__m128i*)&dist[i], ZERO);
+	V ZERO = _mm256_setzero_si256(), ONE = _set(1);
+	for (int i = 0; i < l; i += L) _store((V*)&dist[i], ZERO);
 
-	for(int j = 0; j < m; ++j) {
-		__m128i S = _set(s[j]);
-		for(int i = 0; i < n; i += 4)
-			_store((__m128i*)&dist[i], _add(_load((__m128i*)&dist[i]), _and(_xor(_eq(_load((__m128i*)&w[l * j + i]), S), ONE), ONE)));
+	for (int j = 0; j < m; ++j) {
+		V S = _set(s[j]);
+		for (int i = 0; i < l; i += L) {
+			V D = _load((const V*)&w[l * j + i]);
+			V d = _load((V*)&dist[i]);
+			_store((V*)&dist[i], _add(_add(d, ONE), _eq(D, S)));
+		}
 	}
 
-	for(int i = n; i < l; ++i) dist[i] = 0;
+	for (int i = n; i < l; ++i) dist[i] = 0;
+
 	for(int i = 0; i < n; ++i) if(dist[i] > fitness) fitness = dist[i];	
 
-	bestfit = fitness;
+	int bestfit = fitness;
+	constexpr double ACCEPTABLE_PERCENTILE = 0.95;
+	constexpr double INCREASE_PERCENTILE = 1.1;
 
 	while(true) {
 		int aceito = 0;
+
 		for(int i = 0; i < m; ++i) {
-			int pos = rnd_pos(gen), delta;
-			char from = tmp1[pos], to = word[pos * l + rnd_word(gen)];
-			__m128i MAX = _set(0), FROM = _set(from), TO = _set(to);
-			for(int i = 0; i < n; i += 4) {
-				__m128i D = _load((__m128i*)&w[pos * l + i]);
-				MAX = _max(MAX, _add(_load((__m128i*)&dist[i]), _sub(_and(_eq(FROM, D), ONE), _and(_eq(TO, D), ONE))));
-			}
-			_store((__m128i*)&val, MAX);
-			delta = max(max(val[0], val[1]), max(val[2], val[3])) - fitness;
+			const int pos = rnd_pos(gen);
+			const char from = tmp1[pos], to = word[pos * l + rnd_word(gen)];
+			const int delta = eval_move(pos, from, to) - fitness;
+
 			if(delta <= 0 || p(gen) < exp(-delta / T)) ++aceito;
 		}
-		if(aceito >= 0.95 * m) break;
-		T *= 1.1;
+
+		if(aceito >= ACCEPTABLE_PERCENTILE * m) break;
+
+		T *= INCREASE_PERCENTILE;
 	}
 
-	int MAX_ITERACOES = m * cte;
+	const int MAX_ITERACOES = static_cast<int>(m * cte);
 
 	while(T > zero) {
 		for(int i = 0; i < MAX_ITERACOES; ++i) {
-			int pos = rnd_pos(gen), delta;
-			char from = tmp1[pos], to = word[pos * l + rnd_word(gen)];
-	
-			__m128i MAX = _set(0), FROM = _set(from), TO = _set(to);
+			const int pos = rnd_pos(gen);
+			const char from = tmp1[pos], to = word[pos * l + rnd_word(gen)];
 
-			for(int i = 0; i < n; i += 4) {
-				__m128i D = _load((__m128i*)&w[pos * l + i]);
-				MAX = _max(MAX, _add(_load((__m128i*)&dist[i]), _sub(_and(_eq(FROM, D), ONE), _and(_eq(TO, D), ONE))));
-			}
+			if(from == to)
+				continue;
 
-			_store((__m128i*)&val, MAX);
-			delta = max(max(val[0], val[1]), max(val[2], val[3])) - fitness;
+			const int delta = eval_move(pos, from, to) - fitness;
 
-			if(delta <= 0 || p(gen) < exp(-delta / T)) {
+			if (delta <= 0 || p(gen) < exp(-delta / T)) {
 				tmp1[pos] = to;
 				fitness += delta;
-
-				if(fitness < bestfit) {
-					bestfit = fitness;
-					copy(s, tmp1, m);
-				}
-
-				for(int i = 0; i < n; i += 4) {
-					__m128i D = _load((__m128i*)&w[pos * l + i]);
-					_store((__m128i*)&dist[i], _add(_load((__m128i*)&dist[i]), _sub(_and(_eq(FROM, D), ONE), _and(_eq(TO, D), ONE))));				
-				}				
+				if (fitness < bestfit) { bestfit = fitness; copy_chars(s, tmp1, m); }
+				apply_move(pos, from, to);
 			}
 		}
 
@@ -160,17 +192,17 @@ int SA(char* s) {
 
 int main(int argc, char* argv[]) {
 	char *solucao;
-	ios_base :: sync_with_stdio(false);
+	std::ios_base :: sync_with_stdio(false);
 	
 	load(argv[1]);
 
-	rnd_pos = uniform_int_distribution<int>(0, m - 1);
-	rnd_word = uniform_int_distribution<int>(0, n - 1);
+	rnd_pos = std::uniform_int_distribution<int>(0, m - 1);
+	rnd_word = std::uniform_int_distribution<int>(0, n - 1);
 	
-	posix_memalign((void**)&solucao, 16, k * sizeof(char));
-	posix_memalign((void**)&tmp0, 16, k * sizeof(char));
-	posix_memalign((void**)&tmp1, 16, k * sizeof(char));
-	posix_memalign((void**)&dist, 16, l * sizeof(int));
+	std::ignore = posix_memalign((void**)&solucao, 32, k);
+	std::ignore = posix_memalign((void**)&tmp0,    32, k);
+	std::ignore = posix_memalign((void**)&tmp1,    32, k);
+	std::ignore = posix_memalign((void**)&dist,    32, l * sizeof(unsigned short));
 
 	memset(solucao, 0, k * sizeof(char));
 	memset(tmp0, 0, k * sizeof(char));
@@ -183,7 +215,7 @@ int main(int argc, char* argv[]) {
 
 	for(int k = 0; k < MAX_ITER; ) {
 
-		copy(tmp0, solucao, m);
+		copy_chars(tmp0, solucao, m);
 
 		for(int i = 0; i < nivel; ++i) {
 			int pos = rnd_pos(gen);
@@ -196,7 +228,7 @@ int main(int argc, char* argv[]) {
 			k = 0;
 			nivel = vezes = 1;
 			fitness = f;
-			swap(tmp0, solucao);
+			std::swap(tmp0, solucao);
 		} else {
 			++k;
 			if(vezes < MAX_VEZES) ++vezes;
@@ -207,14 +239,17 @@ int main(int argc, char* argv[]) {
 		}
 	}
 	
-	cout << "fitness = " << fitness << '\n';
+	std::cout << "fitness = " << fitness << '\n';
 	#ifdef DEBUG
-	using namespace chrono;
-	long long B = chrono::steady_clock::now().time_since_epoch().count();
-	cout.precision(7);
-	cout.setf(ios_base :: fixed);
-	cout << "seconds = " << 1.0L * system_clock::period::num / system_clock::period::den * (B - A) << '\n';
+	using namespace std::chrono;
+	long long B = std::chrono::steady_clock::now().time_since_epoch().count();
+	std::cout.precision(7);
+	std::cout.setf(std::ios_base :: fixed);
+	std::cout << "seconds = " << 1.0L * system_clock::period::num / system_clock::period::den * (B - A) << '\n';
 	#endif
+
+	if(check(solucao) != fitness) 
+		std::cerr << "FITNESS INCONSISTENTE\n";
 
 	return 0;
 }
