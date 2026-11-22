@@ -13,6 +13,7 @@
 #define DEBUG
 
 typedef __m256i V;
+constexpr int ALIGNMENT = 32;
 constexpr int L = 16;
 
 #define _load   _mm256_load_si256
@@ -60,6 +61,8 @@ static inline int hmax(V v) {
 
 static void load(const char* filename) {
 	std::fstream fs(filename, std::ios_base::in);
+
+	fs.sync_with_stdio(false);
 	
 	if(!fs.is_open()) {
 		std::cout << "nao foi aberto\n";
@@ -69,11 +72,11 @@ static void load(const char* filename) {
 	fs >> a >> n >> m;
 
 	alpha.resize(a);
-	k = m + (32 - m % 32) % 32;
-	l = n + (L  - n % L ) % L;
+	k = m + (ALIGNMENT - m % ALIGNMENT) % ALIGNMENT;
+	l = n + (L  - n % L) % L;
 
 	word = new char[l * m];
-	std::ignore = posix_memalign((void**)&w, 32, l * m * sizeof(unsigned short));
+	std::ignore = posix_memalign((void**)&w, ALIGNMENT, l * m * sizeof(unsigned short));
 
 	memset(word, 0, sizeof(char) * m * l);
 	memset(w, 0, sizeof(unsigned short) * m * l);
@@ -102,7 +105,7 @@ char *tmp0, *tmp1;
 unsigned short *dist;
 
 static inline int eval_move(int pos, char from, char to) {
-    V FROM = _set(from), TO = _set(to), MX = _mm256_setzero_si256();
+    V FROM = _set((unsigned char)from), TO = _set((unsigned char)to), MX = _mm256_setzero_si256();
     const unsigned short* row = &w[pos * l];
     for (int i = 0; i < l; i += L) {
         V D = _load((const V*)(row + i));
@@ -146,9 +149,10 @@ static int SA(char* s) {
 
 	int bestfit = fitness;
 	constexpr double ACCEPTABLE_PERCENTILE = 0.95;
-	constexpr double INCREASE_PERCENTILE = 1.1;
+	constexpr double INCREASING_PERCENTILE = 1.1;
 
 	while(true) {
+		const double THRESHOLD = exp(-1.0 / T);
 		int aceito = 0;
 
 		for(int i = 0; i < m; ++i) {
@@ -156,17 +160,19 @@ static int SA(char* s) {
 			const char from = tmp1[pos], to = word[pos * l + rnd_word(gen)];
 			const int delta = eval_move(pos, from, to) - fitness;
 
-			if(delta <= 0 || p(gen) < exp(-delta / T)) ++aceito;
+			if(delta <= 0 || p(gen) < THRESHOLD) ++aceito;
 		}
 
 		if(aceito >= ACCEPTABLE_PERCENTILE * m) break;
 
-		T *= INCREASE_PERCENTILE;
+		T *= INCREASING_PERCENTILE;
 	}
 
 	const int MAX_ITERACOES = static_cast<int>(m * cte);
 
 	while(T > zero) {
+		const double THRESHOLD = exp(-1.0 / T);
+		
 		for(int i = 0; i < MAX_ITERACOES; ++i) {
 			const int pos = rnd_pos(gen);
 			const char from = tmp1[pos], to = word[pos * l + rnd_word(gen)];
@@ -176,7 +182,7 @@ static int SA(char* s) {
 
 			const int delta = eval_move(pos, from, to) - fitness;
 
-			if (delta <= 0 || p(gen) < exp(-delta / T)) {
+			if (delta <= 0 || p(gen) < THRESHOLD) {
 				tmp1[pos] = to;
 				fitness += delta;
 				if (fitness < bestfit) { bestfit = fitness; copy_chars(s, tmp1, m); }
@@ -192,17 +198,17 @@ static int SA(char* s) {
 
 int main(int argc, char* argv[]) {
 	char *solucao;
-	std::ios_base :: sync_with_stdio(false);
+	std::ios_base::sync_with_stdio(false);
 	
 	load(argv[1]);
 
 	rnd_pos = std::uniform_int_distribution<int>(0, m - 1);
 	rnd_word = std::uniform_int_distribution<int>(0, n - 1);
 	
-	std::ignore = posix_memalign((void**)&solucao, 32, k);
-	std::ignore = posix_memalign((void**)&tmp0,    32, k);
-	std::ignore = posix_memalign((void**)&tmp1,    32, k);
-	std::ignore = posix_memalign((void**)&dist,    32, l * sizeof(unsigned short));
+	std::ignore = posix_memalign((void**)&solucao, ALIGNMENT, k);
+	std::ignore = posix_memalign((void**)&tmp0,    ALIGNMENT, k);
+	std::ignore = posix_memalign((void**)&tmp1,    ALIGNMENT, k);
+	std::ignore = posix_memalign((void**)&dist,    ALIGNMENT, l * sizeof(unsigned short));
 
 	memset(solucao, 0, k * sizeof(char));
 	memset(tmp0, 0, k * sizeof(char));
@@ -218,7 +224,7 @@ int main(int argc, char* argv[]) {
 		copy_chars(tmp0, solucao, m);
 
 		for(int i = 0; i < nivel; ++i) {
-			int pos = rnd_pos(gen);
+			const int pos = rnd_pos(gen);
 			tmp0[pos] = word[pos * l + rnd_word(gen)];
 		}
 
