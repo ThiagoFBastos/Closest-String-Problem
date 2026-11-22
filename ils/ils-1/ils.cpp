@@ -126,7 +126,6 @@ static inline void apply_move(int pos, char from, char to) {
 }
 
 static int SA(char* s) {
-	double T = 0.1;
 	int fitness = 0;
 	
 	copy_chars(tmp1, s, m);
@@ -148,25 +147,9 @@ static int SA(char* s) {
 	for(int i = 0; i < n; ++i) if(dist[i] > fitness) fitness = dist[i];	
 
 	int bestfit = fitness;
-	constexpr double ACCEPTABLE_PERCENTILE = 0.95;
-	constexpr double INCREASING_PERCENTILE = 1.1;
 
-	while(true) {
-		const double THRESHOLD = exp(-1.0 / T);
-		int aceito = 0;
-
-		for(int i = 0; i < m; ++i) {
-			const int pos = rnd_pos(gen);
-			const char from = tmp1[pos], to = word[pos * l + rnd_word(gen)];
-			const int delta = eval_move(pos, from, to) - fitness;
-
-			if(delta <= 0 || p(gen) < THRESHOLD) ++aceito;
-		}
-
-		if(aceito >= ACCEPTABLE_PERCENTILE * m) break;
-
-		T *= INCREASING_PERCENTILE;
-	}
+	constexpr double P0 = 0.9;
+	double T = -1.0 / std::log(P0);
 
 	const int MAX_ITERACOES = static_cast<int>(m * cte);
 
