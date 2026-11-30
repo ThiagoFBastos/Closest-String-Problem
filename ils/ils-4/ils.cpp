@@ -32,7 +32,7 @@ ILSConfig::~ILSConfig() = default;
 void ILSConfig::initial_solution()
 {
 	std::vector<int> P(n);
-	std::mt19937 rng(std::chrono::steady_clock::now().time_since_epoch().count());
+	std::mt19937 rng(gen());
 
 	std::iota(P.begin(), P.end(), 0);
 	std::shuffle(P.begin(), P.end(), rng);
@@ -43,18 +43,19 @@ void ILSConfig::initial_solution()
 		
 		for(int i = 0; i < m; ++i)
 		{
-			const char *row = &word[i * l];
+			const char *col = &word[i * l];
 
-			if(a[i] != row[idx]) 
+			if(a[i] != col[idx]) 
 				p.emplace_back(i);
 		}
 
 		std::shuffle(p.begin(), p.end(), rng);
-		const int n = std::ceil(r * int(std::size(p)));
+		const int n = (int)std::ceil(r * int(std::size(p)));
 		for(int i = 0; i < n; ++i) a[p[i]] = word[p[i] * l + idx];
 	};
 
-	for(int j = 0; j < m; ++j) solucao[j] = word[j * l];
+	// a base e a primeira string da permutacao; as demais sao mescladas na ordem de P
+	for(int j = 0; j < m; ++j) solucao[j] = word[j * l + P[0]];
 
 	for(int i = 1; i < n; ++i) merge(solucao, P[i], 1.0 / (i + 1));
 }

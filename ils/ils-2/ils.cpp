@@ -32,7 +32,7 @@ void ILSConfig::initial_solution()
 	constexpr int ALPHA = 128;
 	std::array<int, ALPHA> frequency;
 	std::vector<char> characters;
-	std::mt19937 rng(std::chrono::steady_clock::now().time_since_epoch().count());
+	std::mt19937 rng(gen());
 
 	for(int j = 0; j < m; ++j)
 	{
@@ -40,11 +40,13 @@ void ILSConfig::initial_solution()
 		characters.clear();
 
 		int maxn = 0;
+		const char *col = &word[l * j];
 
 		for(int i = 0; i < n; ++i)
 		{
-			const char *row = &word[l * j];
-			maxn = std::max(maxn, ++frequency[row[i]]);
+			const unsigned char c = static_cast<unsigned char>(col[i]);
+			if(c >= ALPHA) continue; // fora do ASCII: nunca e escolhido
+			maxn = std::max(maxn, ++frequency[c]);
 		}
 
 		for(int i = 0; i < ALPHA; ++i)

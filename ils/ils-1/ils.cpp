@@ -25,8 +25,8 @@ void ILSConfig::initial_solution()
 {
 	for(int i = 0; i < m; ++i) 
 	{
-		const char *row = &word[i * l];
-		solucao[i] = row[rnd_word(gen)];
+		const char *col = &word[i * l];
+		solucao[i] = col[rnd_word(gen)];
 	}
 }
 
