@@ -10,9 +10,13 @@ namespace csp
 
 inline constexpr int ALIGNMENT = 32;
 inline constexpr int L = 16;
-inline constexpr double zero = 1e-2, red = 0.99, cte = 0.3;
-inline constexpr int MAX_ITER = 100;
+inline constexpr double zero = 1e-2, red = 0.99, cte = 3.0;
+inline constexpr int MAX_ITER = 30;
 inline constexpr int MAX_VEZES = MAX_ITER / 10;
+
+// probabilidade de aceitar uma piora (delta = +1) no inicio da busca local:
+// alta na primeira chamada, menor nas chamadas apos a perturbacao para nao apaga-la
+inline constexpr double P0_INICIAL = 0.5, P0_REINICIO = 0.1;
 
 #define _load   _mm256_load_si256
 #define _store  _mm256_store_si256
@@ -29,6 +33,8 @@ public:
 	virtual ~Config();
 
 	int n, m, k, l, a;
+	int lb; // limite inferior: max_{i<j} ceil(d(S_i, S_j) / 2)
+	std::vector<int> mutaveis; // posicoes cuja coluna tem pelo menos 2 caracteres distintos
 	char *word;
 	unsigned short *w;
 	std::vector<char> alpha;
@@ -64,11 +70,18 @@ private:
 
 	void copy_chars(char *dest, const char *src, int cnt);
 
-	int eval_move(int pos, char from, char to);
+	// fitness apos o movimento e quantas strings ficam nessa distancia (criterio de desempate)
+	struct Avaliacao { int fitness, cnt; };
+
+	int hsum(V v);
+
+	Avaliacao eval_move(int pos, char from, char to, int fitness);
 
 	void apply_move(int pos, char from, char to);
 
-	int local_search(char *s);
+	int local_search(char *s, double T0);
+
+	void perturb(char *s, int nivel);
 
 	std::unique_ptr<Config> _config;
 };

@@ -23,13 +23,19 @@ ILSConfig::~ILSConfig() = default;
 
 void ILSConfig::initial_solution()
 {
-	for(int i = 0; i < m; ++i) solucao[i] = word[i * l + rnd_word(gen)];	
+	for(int i = 0; i < m; ++i) 
+	{
+		const char *row = &word[i * l];
+		solucao[i] = row[rnd_word(gen)];
+	}
 }
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) 
+{
 	std::ios_base::sync_with_stdio(false);
 
-	if(argc < 2) {
+	if(argc < 2) 
+	{
 		std::cerr << "usage: ./ils <filename>" << std::endl;
 		return 0;
 	}
