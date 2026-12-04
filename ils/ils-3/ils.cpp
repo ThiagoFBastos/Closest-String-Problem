@@ -17,7 +17,7 @@ public:
 	~ILSConfig() override;
 
 protected:
-	void initial_solution() override;
+	void initial_solution(char *solucao, std::mt19937 &gen) override;
 };
 
 ILSConfig::ILSConfig(const char *filename)
@@ -28,7 +28,7 @@ ILSConfig::ILSConfig(const char *filename)
 
 ILSConfig::~ILSConfig() = default;
 
-void ILSConfig::initial_solution()
+void ILSConfig::initial_solution(char *solucao, std::mt19937 &gen)
 {
 	const int fatia = m / n;
 	int resto = m % n;

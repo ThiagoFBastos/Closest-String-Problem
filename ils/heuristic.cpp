@@ -9,6 +9,10 @@
 #include <cstring>
 #include <utility>
 #include <string>
+#include <limits>
+#include <thread>
+#include <mutex>
+#include <atomic>
 #include <immintrin.h>
 
 namespace csp
@@ -93,14 +97,91 @@ inline Avaliacao eval_move(const V *d, V *nd, const unsigned short *row, int nv,
 
 }
 
+// caixa de entrada de uma thread: a anterior no anel escreve, a dona le e esvazia
+struct Caixa
+{
+	std::mutex mtx;
+	int fitness = std::numeric_limits<int>::max(), cnt = 0; // fitness == INT_MAX => vazia
+	char *s = nullptr;
+	unsigned short *dist = nullptr;
+
+	Caixa() = default;
+	Caixa(const Caixa&) = delete;
+	Caixa& operator=(const Caixa&) = delete;
+
+	~Caixa()
+	{
+		if(s) free(s);
+		if(dist) free(dist);
+	}
+};
+
+struct Anel
+{
+	int num_threads;
+	std::unique_ptr<Caixa[]> caixas;
+	std::atomic<bool> otimo{false}; // alguma thread atingiu o limite inferior
+
+	Anel(const Config &cfg, int num_threads)
+		: num_threads(num_threads)
+		, caixas(new Caixa[num_threads])
+	{
+		for(int i = 0; i < num_threads; ++i)
+		{
+			caixas[i].s = aligned_alloc_or_die<char>(cfg.k);
+			caixas[i].dist = aligned_alloc_or_die<unsigned short>(cfg.l * sizeof(unsigned short));
+		}
+	}
+};
+
+struct Workspace
+{
+	char *solucao, *tmp0, *tmp1;
+	unsigned short *dist, *dist_nova; // distancias atuais e apos o movimento avaliado
+	std::vector<int> mutaveis;        // copia propria: a perturbacao a embaralha
+
+	std::mt19937 gen;
+	std::uniform_real_distribution<double> p;
+	std::uniform_int_distribution<int> rnd_pos, rnd_word;
+
+	Anel *anel = nullptr; // nullptr => busca serial, sem trocas
+	int id = 0;
+	int fitness = std::numeric_limits<int>::max(); // resultado da busca
+
+	Workspace(const Config &cfg, const std::mt19937 &gen)
+		: mutaveis(cfg.mutaveis)
+		, gen(gen)
+		, p(cfg.p)
+		, rnd_pos(cfg.rnd_pos)
+		, rnd_word(cfg.rnd_word)
+	{
+		solucao   = aligned_alloc_or_die<char>(cfg.k);
+		tmp0      = aligned_alloc_or_die<char>(cfg.k);
+		tmp1      = aligned_alloc_or_die<char>(cfg.k);
+		dist      = aligned_alloc_or_die<unsigned short>(cfg.l * sizeof(unsigned short));
+		dist_nova = aligned_alloc_or_die<unsigned short>(cfg.l * sizeof(unsigned short));
+
+		memset(solucao, 0, cfg.k * sizeof(char));
+		memset(tmp0, 0, cfg.k * sizeof(char));
+		memset(tmp1, 0, cfg.k * sizeof(char));
+	}
+
+	Workspace(const Workspace&) = delete;
+	Workspace& operator=(const Workspace&) = delete;
+
+	~Workspace()
+	{
+		if(solucao) free(solucao);
+		if(tmp0) free(tmp0);
+		if(tmp1) free(tmp1);
+		if(dist) free(dist);
+		if(dist_nova) free(dist_nova);
+	}
+};
+
 Config::Config(const char* filename)
     : word(nullptr)
     , w(nullptr)
-    , tmp0(nullptr)
-    , tmp1(nullptr)
-    , dist(nullptr)
-    , dist_nova(nullptr)
-    , solucao(nullptr)
     , gen(std::chrono::steady_clock::now().time_since_epoch().count())
     , p(0, 1)
 {
@@ -163,15 +244,7 @@ void Config::load(const char *filename)
 	// sorteia um indice de mutaveis (nao uma posicao qualquer)
 	rnd_pos = std::uniform_int_distribution<int>(0, std::max<int>(0, static_cast<int>(mutaveis.size()) - 1));
 
-	solucao   = aligned_alloc_or_die<char>(k);
-	tmp0      = aligned_alloc_or_die<char>(k);
-	tmp1      = aligned_alloc_or_die<char>(k);
-	dist      = aligned_alloc_or_die<unsigned short>(l * sizeof(unsigned short));
-	dist_nova = aligned_alloc_or_die<unsigned short>(l * sizeof(unsigned short));
-
-	memset(solucao, 0, k * sizeof(char));
-	memset(tmp0, 0, k * sizeof(char));
-	memset(tmp1, 0, k * sizeof(char));
+	unsigned short *dist = aligned_alloc_or_die<unsigned short>(l * sizeof(unsigned short));
 
 	// limite inferior: para quaisquer i, j vale d(S_i, S_j) <= d(S_i, T) + d(T, S_j).
 	// dist recebe as distancias de S_i a todas as strings (lanes de preenchimento sao ignoradas)
@@ -190,18 +263,15 @@ void Config::load(const char *filename)
 		for(int i2 = i + 1; i2 < n; ++i2) lb = std::max(lb, (dist[i2] + 1) / 2);
 	}
 
+	free(dist);
+
 	fs.close();
 }
 
 Config::~Config()
 {
-	free(word);
-	free(w);
-	free(tmp0);
-	free(tmp1);
-	free(dist);
-	free(dist_nova);
-	free(solucao);
+	if(word) free(word);
+	if(w) free(w);
 }
 
 ILS::ILS(std::unique_ptr<Config> config)
@@ -213,12 +283,12 @@ ILS::ILS(std::unique_ptr<Config> config)
 ILS::~ILS() = default;
 
 template <int NV>
-int ILS::local_search(char *s, double T0)
+int ILS::local_search(Workspace &ws, char *s, double T0)
 {
-	Config &cfg = *_config;
-	char *tmp1 = cfg.tmp1;
+	const Config &cfg = *_config;
+	char *tmp1 = ws.tmp1;
 	const char *word = cfg.word;
-	unsigned short *dist = cfg.dist;
+	unsigned short *dist = ws.dist;
 	const unsigned short *w = cfg.w;
 	const int columns = cfg.l;
 	const int m = cfg.m;
@@ -226,15 +296,16 @@ int ILS::local_search(char *s, double T0)
 	const int lb = cfg.lb;
 	const int nv = NV > 0 ? NV : columns / L;
 	const int padding = columns - n;
-	auto& gen = cfg.gen;
-	auto& p = cfg.p;
-	auto& rnd_pos = cfg.rnd_pos;
-	auto& rnd_word = cfg.rnd_word;
+	auto& gen = ws.gen;
+	auto& p = ws.p;
+	auto& rnd_pos = ws.rnd_pos;
+	auto& rnd_word = ws.rnd_word;
+	Anel *const anel = ws.anel;
 
-	// com NV fixo as distancias ficam em registradores; no caso geral usam os buffers do Config
+	// com NV fixo as distancias ficam em registradores; no caso geral usam os buffers do Workspace
 	V reg_d[NV > 0 ? NV : 1], reg_nd[NV > 0 ? NV : 1];
-	V *const d = NV > 0 ? reg_d : reinterpret_cast<V*>(cfg.dist);
-	V *const nd = NV > 0 ? reg_nd : reinterpret_cast<V*>(cfg.dist_nova);
+	V *const d = NV > 0 ? reg_d : reinterpret_cast<V*>(ws.dist);
+	V *const nd = NV > 0 ? reg_nd : reinterpret_cast<V*>(ws.dist_nova);
 
 	copy_chars(tmp1, s, m);
 
@@ -259,9 +330,9 @@ int ILS::local_search(char *s, double T0)
 	int bestfit = fitness, bestcnt = cnt;
 
 	// sem colunas mutaveis so existe uma solucao possivel com caracteres das colunas
-	if(bestfit <= lb || cfg.mutaveis.empty()) return bestfit;
+	if(bestfit <= lb || ws.mutaveis.empty()) return bestfit;
 
-	const int *mutaveis = cfg.mutaveis.data();
+	const int *mutaveis = ws.mutaveis.data();
 
 	double T = T0;
 
@@ -300,26 +371,72 @@ int ILS::local_search(char *s, double T0)
 			}
 		}
 
+		// colaboracao no anel (somente na versao paralela)
+		if(anel)
+		{
+			// envia a solucao corrente para a proxima thread se ela for melhor que a que esta na caixa
+			Caixa &prox = anel->caixas[(ws.id + 1) % anel->num_threads];
+			{
+				std::lock_guard<std::mutex> lock(prox.mtx);
+				if(fitness < prox.fitness || (fitness == prox.fitness && cnt < prox.cnt))
+				{
+					prox.fitness = fitness;
+					prox.cnt = cnt;
+					copy_chars(prox.s, tmp1, m);
+					for (int v = 0; v < nv; ++v) guarda(&prox.dist[v * L], d[v]);
+				}
+			}
+
+			// recebe a solucao da thread anterior e a aceita pelo criterio de Metropolis
+			Caixa &minha = anel->caixas[ws.id];
+			{
+				std::lock_guard<std::mutex> lock(minha.mtx);
+				if(minha.fitness != std::numeric_limits<int>::max())
+				{
+					const bool nao_piora = minha.fitness < fitness || (minha.fitness == fitness && minha.cnt <= cnt);
+					const int delta = std::max(1, minha.fitness - fitness);
+
+					if(nao_piora || p(gen) < exp(-delta / T))
+					{
+						fitness = minha.fitness;
+						cnt = minha.cnt;
+						copy_chars(tmp1, minha.s, m);
+						for (int v = 0; v < nv; ++v) d[v] = carrega(&minha.dist[v * L]);
+						if (fitness < bestfit || (fitness == bestfit && cnt < bestcnt))
+						{
+							bestfit = fitness;
+							bestcnt = cnt;
+							copy_chars(s, tmp1, m);
+						}
+					}
+					minha.fitness = std::numeric_limits<int>::max();
+				}
+			}
+
+			if(bestfit <= lb) anel->otimo = true;
+			if(anel->otimo) return bestfit;
+		}
+
 		T *= red;
 	}
 
 	return bestfit;
 }
 
-void ILS::run()
+int ILS::iterated_search(Workspace &ws)
 {
-	const auto starting = std::chrono::steady_clock::now();
-
-	char *solucao = _config->solucao;
-	char *tmp0 = _config->tmp0;
+	// solucao e tmp0 sao trocados durante o laco; o resultado final volta para ws.solucao
+	char *solucao = ws.solucao;
+	char *tmp0 = ws.tmp0;
 	const int m = _config->m;
 	const int lb = _config->lb;
+	Anel *const anel = ws.anel;
 
 	const double T_INICIAL = -1.0 / std::log(P0_INICIAL);
 	const double T_REINICIO = -1.0 / std::log(P0_REINICIO);
 
 	// especializa a busca local para o numero de vetores de distancias (ate 4 => n <= 64)
-	int (ILS::*busca)(char*, double);
+	int (ILS::*busca)(Workspace&, char*, double);
 	switch(_config->l / L)
 	{
 		case 1:  busca = &ILS::local_search<1>; break;
@@ -329,18 +446,16 @@ void ILS::run()
 		default: busca = &ILS::local_search<0>; break;
 	}
 
-	_config->initial_solution();
-
-	int fitness = (this->*busca)(solucao, T_INICIAL);
+	int fitness = (this->*busca)(ws, solucao, T_INICIAL);
 	int nivel = 1, vezes = 1;
 
-	for(int k = 0; k < MAX_ITER && fitness > lb; )
+	for(int k = 0; k < MAX_ITER && fitness > lb && !(anel && anel->otimo); )
 	{
 		copy_chars(tmp0, solucao, m);
 
-		perturb(tmp0, nivel);
+		perturb(ws, tmp0, nivel);
 
-		const int f = (this->*busca)(tmp0, T_REINICIO);
+		const int f = (this->*busca)(ws, tmp0, T_REINICIO);
 
 		// empates sao aceitos para caminhar pelos platos, mas so melhora estrita reinicia os contadores
 		if(f <= fitness) std::swap(tmp0, solucao);
@@ -363,22 +478,80 @@ void ILS::run()
 		}
 	}
 
+	if(anel && fitness <= lb) anel->otimo = true;
+
+	if(solucao != ws.solucao) copy_chars(ws.solucao, solucao, m);
+
+	ws.fitness = fitness;
+	return fitness;
+}
+
+void ILS::report(int fitness, const char *solucao, double seconds)
+{
 	std::cout << "fitness = " << fitness << '\n';
 
-	const auto ending = std::chrono::steady_clock::now();
 	std::cout.precision(7);
 	std::cout.setf(std::ios_base :: fixed);
-	std::cout << "seconds = " << std::chrono::duration<double>(ending - starting).count() << '\n';
+	std::cout << "seconds = " << seconds << '\n';
 
 	if(check(solucao) != fitness)
 		std::cerr << "FITNESS INCONSISTENTE\n";
 }
 
-void ILS::perturb(char *s, int nivel)
+void ILS::run()
 {
-	auto& pos = _config->mutaveis;
-	auto& gen = _config->gen;
-	auto& rnd_word = _config->rnd_word;
+	const auto starting = std::chrono::steady_clock::now();
+
+	// copia o gerador do Config: mesma sequencia aleatoria da versao sem Workspace
+	Workspace ws(*_config, _config->gen);
+
+	_config->initial_solution(ws.solucao, ws.gen);
+
+	const int fitness = iterated_search(ws);
+
+	const auto ending = std::chrono::steady_clock::now();
+
+	report(fitness, ws.solucao, std::chrono::duration<double>(ending - starting).count());
+}
+
+void ILS::run_parallel(int num_threads)
+{
+	const auto starting = std::chrono::steady_clock::now();
+
+	Anel anel(*_config, num_threads);
+	std::vector<std::unique_ptr<Workspace>> ws(num_threads);
+
+	// sementes e solucoes iniciais geradas na thread principal: initial_solution nao e thread-safe
+	for(int i = 0; i < num_threads; ++i)
+	{
+		ws[i] = std::make_unique<Workspace>(*_config, std::mt19937(_config->gen()));
+		ws[i]->anel = &anel;
+		ws[i]->id = i;
+		_config->initial_solution(ws[i]->solucao, ws[i]->gen);
+	}
+
+	std::vector<std::thread> threads;
+	threads.reserve(num_threads);
+
+	for(int i = 0; i < num_threads; ++i)
+		threads.emplace_back([this, &w = *ws[i]] { iterated_search(w); });
+
+	for(auto &t : threads) t.join();
+
+	int best = 0;
+	for(int i = 1; i < num_threads; ++i)
+		if(ws[i]->fitness < ws[best]->fitness) best = i;
+
+	const auto ending = std::chrono::steady_clock::now();
+
+	report(ws[best]->fitness, ws[best]->solucao, std::chrono::duration<double>(ending - starting).count());
+}
+
+void ILS::perturb(Workspace &ws, char *s, int nivel)
+{
+	auto& pos = ws.mutaveis;
+	auto& gen = ws.gen;
+	auto& rnd_word = ws.rnd_word;
 	const char *word = _config->word;
 	const int columns = _config->l;
 	const int total = static_cast<int>(pos.size());

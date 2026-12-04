@@ -17,6 +17,14 @@ inline constexpr int MAX_VEZES = MAX_ITER / 10;
 // alta na primeira chamada, menor nas chamadas apos a perturbacao para nao apaga-la
 inline constexpr double P0_INICIAL = 0.5, P0_REINICIO = 0.1;
 
+// numero padrao de threads da versao paralela
+inline constexpr int NUM_THREADS = 8;
+
+// estado mutavel de uma busca (uma instancia por thread) e anel de troca entre threads
+struct Workspace;
+struct Anel;
+
+// dados da instancia: somente leitura durante a busca
 class Config
 {
 public:
@@ -33,15 +41,13 @@ public:
 	char *word;
 	unsigned short *w;
 	std::vector<char> alpha;
-	char *tmp0, *tmp1;
-	unsigned short *dist, *dist_nova; // distancias atuais e apos o movimento avaliado
-	char *solucao;
 
 	std::mt19937 gen;
 	std::uniform_real_distribution<double> p;
 	std::uniform_int_distribution<int> rnd_pos, rnd_word; // rnd_pos sorteia um indice de mutaveis
 
-	virtual void initial_solution() = 0;
+	// escreve em solucao (m caracteres) a solucao inicial usando o gerador gen
+	virtual void initial_solution(char *solucao, std::mt19937 &gen) = 0;
 
 private:
 	void load(const char* filename);
@@ -56,14 +62,23 @@ public:
 
 	void run();
 
+	// num_threads ILS independentes; na busca local cada thread envia sua solucao corrente
+	// para a proxima do anel e aceita (Metropolis) a que recebeu da anterior
+	void run_parallel(int num_threads = NUM_THREADS);
+
 private:
 	int check(const char *s);
 
+	// laco do ILS (perturbacao + busca local + aceitacao) a partir de ws.solucao
+	int iterated_search(Workspace &ws);
+
 	// NV = numero de vetores de L distancias (l / L); NV = 0 => tamanho definido em tempo de execucao
 	template <int NV>
-	int local_search(char *s, double T0);
+	int local_search(Workspace &ws, char *s, double T0);
 
-	void perturb(char *s, int nivel);
+	void perturb(Workspace &ws, char *s, int nivel);
+
+	void report(int fitness, const char *solucao, double seconds);
 
 	std::unique_ptr<Config> _config;
 };
