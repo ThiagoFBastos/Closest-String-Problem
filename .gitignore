@@ -2,4 +2,8 @@ ils/ils-1/ils
 ils/ils-2/ils
 ils/ils-3/ils
 ils/ils-4/ils
+ils/ils-1/parallel/ils
+ils/ils-2/parallel/ils
+ils/ils-3/parallel/ils
+ils/ils-4/parallel/ils
 *.o
