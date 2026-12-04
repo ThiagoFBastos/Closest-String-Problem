@@ -119,13 +119,17 @@ def main():
             erros += 1
             continue
 
-        mf, ms = statistics.mean(fits), statistics.mean(secs)
+        mf, ms, stdf = statistics.mean(fits), statistics.mean(secs), statistics.stdev(fits)
+        cv = stdf / mf * 100.0
+
         medias_fit.append(mf)
         medias_sec.append(ms)
 
         obs = " (tempo medido pelo script)" if medido_pelo_script else ""
         print(f"instância = {inst.name}")
         print(f"fitness = {mf:.{CASAS}f}   (min {min(fits)}, max {max(fits)})")
+        print(f"fitness standard deviation = {stdf:.{CASAS}f}")
+        print(f"coeficiente de variação = {cv:.{CASAS}f} %")
         print(f"seconds = {ms:.{CASAS}f}{obs}")
         print(flush=True)
 
