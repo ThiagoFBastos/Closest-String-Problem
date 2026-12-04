@@ -52,10 +52,10 @@ def coleta_instancias(args):
     return instancias
 
 
-def executa(exe, instancia):
+def executa(exe, instancia, threads = 8):
     """Executa uma vez e devolve (fitness, segundos, tempo_medido_pelo_script)."""
     inicio = time.perf_counter()
-    r = subprocess.run([exe, str(instancia)], capture_output=True, text=True)
+    r = subprocess.run([exe, str(instancia), str(threads)], capture_output=True, text=True)
     parede = time.perf_counter() - inicio
 
     if r.stderr:
@@ -86,10 +86,14 @@ def main():
                         help="pasta base para os nomes da --lista (ex.: instancias/csp_rnd_tar)")
     parser.add_argument("-s", "--sample", type=int,
                         help="número de instâncias aleatórias a serem seleciondas")
+    parser.add_argument("-t", "--threads", type=int, default=8, help="número de threads")
     args = parser.parse_args()
 
     if args.execucoes < 1:
         sys.exit("--execucoes deve ser >= 1")
+
+    if args.threads < 1:
+        sys.exit("--threads deve ser >= 1")
 
     exe = args.executavel
     # caminho relativo sem barra seria procurado no PATH
@@ -106,7 +110,7 @@ def main():
         medido_pelo_script = False
         try:
             for _ in range(args.execucoes):
-                fit, sec, parede = executa(exe, inst)
+                fit, sec, parede = executa(exe, inst, args.threads)
                 fits.append(fit)
                 secs.append(sec)
                 medido_pelo_script |= parede
