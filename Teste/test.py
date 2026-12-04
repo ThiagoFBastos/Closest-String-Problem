@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+import random
 
 CASAS = 7
 RE_FITNESS = re.compile(r"fitness\s*=\s*(-?\d+)")
@@ -28,7 +29,10 @@ def coleta_instancias(args):
     for caminho in args.instancias:
         p = Path(caminho)
         if p.is_dir():
-            instancias.extend(sorted(p.glob("*.csp")))
+            if args.sample:
+                instancias.extend(random.choices(sorted(p.glob("*.csp")), k = args.sample))
+            else:
+                instancias.extend(sorted(p.glob("*.csp")))
         else:
             instancias.append(p)
 
@@ -80,6 +84,8 @@ def main():
                         help="arquivo com um nome de instância por linha")
     parser.add_argument("-d", "--pasta",
                         help="pasta base para os nomes da --lista (ex.: instancias/csp_rnd_tar)")
+    parser.add_argument("-s", "--sample", type=int,
+                        help="número de instâncias aleatórias a serem seleciondas")
     args = parser.parse_args()
 
     if args.execucoes < 1:
