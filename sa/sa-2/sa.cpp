@@ -1,132 +1,76 @@
-#include <iostream>
-#include <random>
+#include "simulated_annealing.h"
+
 #include <string>
-#include <vector>
-#include <chrono>
-#include <fstream>
-#include <algorithm>
-#include <cmath>
 #include <array>
+#include <random>
+#include <iostream>
 
-#define DEBUG
+class SAConfig: public csp::Config
+{
+public:
+	SAConfig(const char *filename);
+	~SAConfig() override;
 
-using namespace std;
+protected:
+	void initial_solution(std::string& solucao, std::mt19937 &gen) override;
+};
 
-#ifdef DEBUG
-long long A = chrono::steady_clock::now().time_since_epoch().count();
-#endif
+SAConfig::SAConfig(const char *filename)
+	: csp::Config(filename)
+{
 
-const double zero = 1e-3, red = 0.99, TMAX = 500;
-
-default_random_engine gen(chrono::steady_clock::now().time_since_epoch().count());
-uniform_real_distribution<double> p(0, 1);
-uniform_int_distribution<int> rnd_pos, rnd_word;
-
-int n, m, a;
-vector<string> word;
-vector<char> alpha;
-
-void load(const char* filename) {
-	fstream fs(filename, ios_base :: in);
-	
-	if(!fs.is_open()) {
-		cout << "nao foi aberto\n";
-		exit(0);
-	}
-	
-	fs >> a >> n >> m;
-
-	word.resize(n);
-	alpha.resize(a);
-		
-	for(int i = 0; i < a; ++i) fs >> alpha[i];
-	for(int i = 0; i < n; ++i) fs >> word[i];
-	
-	fs.close();	
 }
 
-string solucao_inicial() {
-	string s(m, '.');	
-	for(int j = 0; j < m; ++j) {
-		array<int, 128> f;
-		vector<char> ch;
-		int maxn = 0;
-		f.fill(0);
-		for(int i = 0; i < n; ++i) maxn = max(maxn, ++f[word[i][j]]);
-		for(int i = 0; i < 128; ++i) if(f[i] == maxn) ch.push_back(char(i));
-		uniform_int_distribution<int> p(0, ch.size() - 1);
-		s[j] = ch[p(gen)];
-	}
-	return s;
+SAConfig::~SAConfig()
+{
+	
 }
 
-int main(int argc, char* argv[]) {
-	ios_base :: sync_with_stdio(false);
-	
-	load(argv[1]);
-	
-	rnd_pos = uniform_int_distribution<int>(0, m - 1);
-	rnd_word = uniform_int_distribution<int>(0, n - 1);
-	
-	vector<int> dist(n);
-	vector<string> word_t(m);
-	int fitness = 0, bestfit;
-	double T = TMAX;
-	string candidato, solucao;
-	
-	candidato = solucao = solucao_inicial();
+void SAConfig::initial_solution(std::string& solucao, std::mt19937 &gen)
+{
+	constexpr int ASCII = 128;
+	std::array<int, ASCII> frequency;
+	std::vector<char> characters;
 
-	for(int j = 0; j < m; ++j) {
-		word_t[j].resize(n);
-		for(int i = 0; i < n; ++i)
-			word_t[j][i] = word[i][j];
-	}
+	for(int j = 0; j < m; ++j) 
+	{
+		int max_frequency = 0;
 
-	for(int i = 0; i < n; ++i) {
-		dist[i] = 0;
-		for(int j = 0; j < m; ++j) dist[i] += word[i][j] != candidato[j];
-		fitness = max(fitness, dist[i]);
-	}
-	
-	bestfit = fitness;
-	
-	while(T > zero) {
+		frequency.fill(0);
+		characters.clear();
 
-		for(int k = 0; k < m; ++k) {
-			int fit = 0, pos = rnd_pos(gen), delta;
-			char from = candidato[pos], to = word_t[pos][rnd_word(gen)];
-			
-			for(int i = 0; i < n; ++i)
-				fit = max(fit, dist[i] + (word_t[pos][i] == from) - (word_t[pos][i] == to));
-			
-			delta = fit - fitness;
-				
-			if(delta <= 0 || p(gen) < exp(-delta / T)) {
-				candidato[pos] = to;
-				fitness = fit;
+		for(int i = 0; i < n; ++i) 
+			max_frequency = std::max(max_frequency, ++frequency[word_t[j][i]]);
 
-				if(fit < bestfit) {
-					bestfit = fit;
-					copy(candidato.begin(), candidato.end(), solucao.begin());
-				}
-
-				for(int i = 0; i < n; ++i)
-					dist[i] += (word_t[pos][i] == from) - (word_t[pos][i] == to);
-			}
+		for(int i = 0; i < ASCII; ++i)
+		{
+			if(frequency[i] == max_frequency) 
+				characters.push_back(static_cast<char>(i));
 		}
 
-		T *= red;
-	}
-	
-	cout << "fitness = " << bestfit << '\n';
+		std::uniform_int_distribution<int> p(0, characters.size() - 1);
 
-	#ifdef DEBUG
-	using namespace chrono;
-	long long B = chrono::steady_clock::now().time_since_epoch().count();
-	cout.precision(7);
-	cout.setf(ios_base :: fixed);
-	cout << "seconds = " << 1.0L * system_clock::period::num / system_clock::period::den * (B - A) << '\n';
-	#endif
-	
+		const int idx = p(gen);
+
+		solucao[j] = characters[idx];
+	}
+}
+
+int main(int argc, char* argv[]) 
+{
+	std::ios_base::sync_with_stdio(false);
+
+	if(argc < 2)
+	{
+		std::cerr << "use: ./sa <filename>\n";
+		return 1;
+	}
+
+	auto config = std::make_unique<SAConfig>(argv[1]);
+
+	csp::SimulatedAnnealing sa(std::move(config));
+
+	sa.run();
+
 	return 0;
 }
