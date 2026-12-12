@@ -1,203 +1,100 @@
-#include <iostream>
-#include <random>
+#include "simulated_annealing.h"
+
 #include <string>
-#include <vector>
-#include <chrono>
-#include <fstream>
+#include <random>
+#include <iostream>
 #include <algorithm>
-#include <cmath>
-#include <climits>
-#include <pthread.h>
+#include <numeric>
 
-#define DEBUG
+class SAConfig: public csp::Config
+{
+public:
+	SAConfig(const char *filename);
+	~SAConfig() override;
 
-using namespace std;
+protected:
+	void initial_solution(std::string& solucao, std::mt19937 &gen) override;
+};
 
-#ifdef DEBUG
-long long A = chrono::steady_clock::now().time_since_epoch().count();
-#endif
+SAConfig::SAConfig(const char *filename)
+	: csp::Config(filename)
+{
 
-const int NUM_THREADS = 8;
+}
 
-const double ZERO = 1e-3, RED = 0.99, TMAX = 500;
+SAConfig::~SAConfig()
+{
 
-default_random_engine gen(chrono::steady_clock::now().time_since_epoch().count());
-uniform_real_distribution<double> p(0, 1);
-uniform_int_distribution<int> rnd_pos, rnd_word;
+}
 
-int n, m, a;
-vector<string> word;
-vector<char> alpha;
+void SAConfig::initial_solution(std::string& solucao, std::mt19937 &gen)
+{
+	std::vector<int> P(n);
+	std::mt19937 rng(gen());
 
-void load(const char* filename) {
-	fstream fs(filename, ios_base :: in);
-	
-	if(!fs.is_open()) {
-		cout << "nao foi aberto\n";
-		exit(0);
-	}
-	
-	fs >> a >> n >> m;
+	std::iota(P.begin(), P.end(), 0);
+	std::shuffle(P.begin(), P.end(), rng);
 
-	word.resize(n);
-	alpha.resize(a);
+	auto merge = [this, &rng](std::string& a, int idx, double r)
+	{
+		std::vector<int> p;
 		
-	for(int i = 0; i < a; ++i) fs >> alpha[i];
-	for(int i = 0; i < n; ++i) fs >> word[i];
-	
-	fs.close();	
-}
+		for(int i = 0; i < m; ++i)
+		{
+			const auto& col = word_t[i];
 
-mt19937 rng(chrono::steady_clock::now().time_since_epoch().count());
-
-string merge(string& a, string& b, double r) {
-	vector<int> p;
-	string c(m, '.');
-	for(int i = 0; i < m; ++i) {
-		if(a[i] != b[i]) p.emplace_back(i);
-		else c[i] = a[i];
-	}
-	shuffle(p.begin(), p.end(), rng);
-	int n = ceil(r * int(size(p)));
-	for(int i = 0; i < n; ++i) c[p[i]] = b[p[i]];
-	for(int i = n; i < int(size(p)); ++i) c[p[i]] = a[p[i]];
-	return c;
-}
-
-
-string solucao_inicial() {
-	vector<int> P(n);
-	iota(P.begin(), P.end(), 0);
-	shuffle(P.begin(), P.end(), rng);
-	string s = merge(word[P[0]], word[P[1]], 0.5);
-	for(int i = 2; i < n; ++i) s = merge(s, word[P[i]], 1.0 / (i + 1));
-	return s;
-}
-
-pthread_mutex_t mutex[NUM_THREADS];
-pthread_t thread_id[NUM_THREADS];
-string t_s[NUM_THREADS];
-int t_f[NUM_THREADS], args[NUM_THREADS];
-vector<int> t_d[NUM_THREADS];
-
-void* SA(void* params) {
-	
-	vector<int> dist(n);
-	vector<string> word_t(m);
-	int fitness = 0, bestfit, next, id = *(int*)params;
-	double T = TMAX;
-	string candidato, solucao;
-	
-	next = (1 + id) % NUM_THREADS;
-	candidato = solucao = solucao_inicial();
-
-	for(int j = 0; j < m; ++j) {
-		word_t[j].resize(n);
-		for(int i = 0; i < n; ++i)
-			word_t[j][i] = word[i][j];
-	}
-
-	for(int i = 0; i < n; ++i) {
-		dist[i] = 0;
-		for(int j = 0; j < m; ++j) dist[i] += word[i][j] != candidato[j];
-		fitness = max(fitness, dist[i]);
-	}
-	
-	bestfit = fitness;
-	
-	while(T > ZERO) {
-
-		for(int i = 0; i < m; ++i) {
-			int fit = 0, pos = rnd_pos(gen), delta;
-			char from = candidato[pos], to = word_t[pos][rnd_word(gen)];
-			
-			for(int i = 0; i < n; ++i) 
-				fit = max(fit, dist[i] + (word_t[pos][i] == from) - (word_t[pos][i] == to));
-			
-			delta = fit - fitness;
-				
-			if(delta <= 0 || p(gen) < exp(-delta / T)) {
-				candidato[pos] = to;
-				fitness = fit;
-
-				if(fit < bestfit) {
-					bestfit = fit;
-					copy(candidato.begin(), candidato.end(), solucao.begin());
-				}
-
-				for(int i = 0; i < n; ++i)
-					dist[i] += (word_t[pos][i] == from) - (word_t[pos][i] == to);
-			}
+			if(a[i] != col[idx]) 
+				p.emplace_back(i);
 		}
 
-		pthread_mutex_lock(&mutex[next]);
+		std::shuffle(p.begin(), p.end(), rng);
+		const int n = (int)std::ceil(r * int(std::size(p)));
+		for(int i = 0; i < n; ++i) a[p[i]] = word_t[p[i]][idx];
+	};
 
-		if(t_f[next] > fitness) {
-			t_f[next] = fitness;
-			copy(candidato.begin(), candidato.end(), t_s[next].begin());
-			copy(dist.begin(), dist.end(), t_d[next].begin());
-		}
+	// a base e a primeira string da permutacao; as demais sao mescladas na ordem de P
+	for(int j = 0; j < m; ++j) solucao[j] = word_t[j][P[0]];
 
-		pthread_mutex_unlock(&mutex[next]);
-
-		pthread_mutex_lock(&mutex[id]);
-
-		if(t_f[id] != INT_MAX) {
-			int delta = t_f[id] - fitness;
-			if(delta <= 0 || p(gen) < exp(-delta / T)) {
-				fitness = t_f[id];
-				copy(t_s[id].begin(), t_s[id].end(), candidato.begin());
-				copy(t_d[id].begin(), t_d[id].end(), dist.begin());
-				if(t_f[id] < bestfit) {
-					bestfit = t_f[id];
-					copy(t_s[id].begin(), t_s[id].end(), solucao.begin());
-				}
-			}
-			t_f[id] = INT_MAX;
-		}
-
-		pthread_mutex_unlock(&mutex[id]);		
-
-		T *= RED;
-	}
-
-	*(int*)params = bestfit;
-
-	return nullptr;
+	for(int i = 1; i < n; ++i) merge(solucao, P[i], 1.0 / (i + 1));
 }
 
-int main(int argc, char* argv[]) {
-	int fitness = INT_MAX;
+int main(int argc, char* argv[])
+{
+	std::ios_base::sync_with_stdio(false);
 
-	ios_base :: sync_with_stdio(false);
-	load(argv[1]);
-	
-	rnd_pos = uniform_int_distribution<int>(0, m - 1);
-	rnd_word = uniform_int_distribution<int>(0, n - 1);
-	
-	for(int i = 0; i < NUM_THREADS; ++i) {
-		t_s[i].resize(m);
-		t_d[i].resize(n);
-		t_f[i] = INT_MAX;
-		args[i] = i;
-		pthread_mutex_init(&mutex[i], nullptr);
+	if(argc < 2)
+	{
+		std::cerr << "use: ./sa <filename> [threads]\n";
+		return 1;
 	}
 
-	for(int i = 0; i < NUM_THREADS; ++i) pthread_create(&thread_id[i], nullptr, SA, &args[i]); 
-	
-	for(int i = 0; i < NUM_THREADS; ++i) {
-		pthread_join(thread_id[i], nullptr);
-		fitness = min(fitness, args[i]);
+	int num_threads = csp::NUM_THREADS;
+
+	if(argc >= 3)
+	{
+		try
+		{
+			std::size_t lidos = 0;
+			num_threads = std::stoi(argv[2], &lidos);
+			if(argv[2][lidos] != '\0') num_threads = 0;
+		}
+		catch(const std::exception&)
+		{
+			num_threads = 0;
+		}
+
+		if(num_threads < 1)
+		{
+			std::cerr << "numero de threads invalido: " << argv[2] << '\n';
+			return 1;
+		}
 	}
 
-	cout << "fitness = " << fitness << '\n';
-	#ifdef DEBUG
-	using namespace chrono;
-	long long B = chrono::steady_clock::now().time_since_epoch().count();
-	cout.precision(7);
-	cout.setf(ios_base :: fixed);
-	cout << "seconds = " << 1.0L * system_clock::period::num / system_clock::period::den * (B - A) << '\n';
-	#endif
+	auto config = std::make_unique<SAConfig>(argv[1]);
+
+	csp::SimulatedAnnealing sa(std::move(config));
+
+	sa.run_parallel(num_threads);
 
 	return 0;
 }
