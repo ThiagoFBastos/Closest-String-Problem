@@ -24,3 +24,4 @@ sa/sa-3/sap-3/sa
 sa/sa-4/sap-4/sa
 ga/ga
 *.o
+__pycache__/

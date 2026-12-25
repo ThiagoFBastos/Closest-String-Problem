@@ -1,11 +1,11 @@
 
 CXX = g++
-CXXFLAGS = -I.. -std=c++17 -O3 -g -fsanitize=address
+CXXFLAGS = -I.. -std=c++17 -O3
 
 all: sa
 
 sa: sa.o simulated_annealing.o
-	$(CXX) -fsanitize=address  -o sa sa.o simulated_annealing.o
+	$(CXX) -o sa sa.o simulated_annealing.o
 
 sa.o: sa.cpp ../simulated_annealing.h
 	$(CXX) $(CXXFLAGS) $(CXXLIBS) -c sa.cpp -o sa.o
