@@ -315,6 +315,20 @@ de minimizar a complexidade.
 * $\epsilon$ = $10^{-2}$
 * $\beta$ = $0.3$
 
+### Busca local da versão 5 (/ils/ils-5)
+A versão 5 usa a solução inicial 1 e o mesmo ILS das demais, mas a busca local é guiada por um
+máximo suave, que considera as distâncias de todas as strings e não só as que estão na distância máxima:
+
+$$F(T) = \frac{1}{\beta} \ln \sum_{i=1}^{n} e^{\beta \cdot d(S_i, T)}$$
+
+A melhor solução continua sendo a de menor distância máxima.
+
+#### Parâmetros
+* $\beta$ = 0.2
+* temperatura inicial = 0.03
+* temperatura final = 0.0005
+* $\rho$ = 0.99
+
 ### Temperatura Inicial
 Caso a temperatura seja constante, a escolha de uma que seja agradável para
 várias instâncias pode ser difícil de encontrar, além disso em um cenário específico o

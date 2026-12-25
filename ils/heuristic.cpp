@@ -53,6 +53,20 @@ inline int iguais(V a, V b)
 	return __builtin_popcount(static_cast<unsigned>(_mm256_movemask_epi8(_mm256_cmpeq_epi16(a, b)))) / 2;
 }
 
+inline float soma(__m256 v)
+{
+	const __m128 q = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+	const __m128 d = _mm_add_ps(q, _mm_movehl_ps(q, q));
+	return _mm_cvtss_f32(_mm_add_ss(d, _mm_movehdup_ps(d)));
+}
+
+// mascaras das lanes (de 32 bits) cujo caractere em row e igual a c
+inline __m256 mascara(const unsigned short *row, __m256i c)
+{
+	const __m256i r = _mm256_cvtepu16_epi32(_mm_load_si128(reinterpret_cast<const __m128i*>(row)));
+	return _mm256_castsi256_ps(_mm256_cmpeq_epi32(r, c));
+}
+
 void copy_chars(char *dest, const char *src, int cnt)
 {
 	constexpr int STEP = 32;
@@ -103,6 +117,7 @@ struct Caixa
 	std::mutex mtx;
 	int fitness = std::numeric_limits<int>::max(), cnt = 0; // fitness == INT_MAX => vazia
 	char *s = nullptr;
+	double energia = 0; // maximo suave da solucao (somente em BuscaLocal::MaximoSuave)
 	unsigned short *dist = nullptr;
 
 	Caixa() = default;
@@ -138,6 +153,7 @@ struct Workspace
 {
 	char *solucao, *tmp0, *tmp1;
 	unsigned short *dist, *dist_nova; // distancias atuais e apos o movimento avaliado
+	float *peso;                      // exp(BETA * (dist - base)) de cada string (maximo suave)
 	std::vector<int> mutaveis;        // copia propria: a perturbacao a embaralha
 
 	std::mt19937 gen;
@@ -160,6 +176,7 @@ struct Workspace
 		tmp1      = aligned_alloc_or_die<char>(cfg.k);
 		dist      = aligned_alloc_or_die<unsigned short>(cfg.l * sizeof(unsigned short));
 		dist_nova = aligned_alloc_or_die<unsigned short>(cfg.l * sizeof(unsigned short));
+		peso      = aligned_alloc_or_die<float>(cfg.l * sizeof(float));
 
 		memset(solucao, 0, cfg.k * sizeof(char));
 		memset(tmp0, 0, cfg.k * sizeof(char));
@@ -176,6 +193,7 @@ struct Workspace
 		if(tmp1) free(tmp1);
 		if(dist) free(dist);
 		if(dist_nova) free(dist_nova);
+		if(peso) free(peso);
 	}
 };
 
@@ -274,8 +292,9 @@ Config::~Config()
 	if(w) free(w);
 }
 
-ILS::ILS(std::unique_ptr<Config> config)
+ILS::ILS(std::unique_ptr<Config> config, BuscaLocal tipo_busca)
 	: _config(std::move(config))
+	, _tipo_busca(tipo_busca)
 {
 
 }
@@ -423,6 +442,173 @@ int ILS::local_search(Workspace &ws, char *s, double T0)
 	return bestfit;
 }
 
+int ILS::local_search_suave(Workspace &ws, char *s, double T0)
+{
+	constexpr int LF = L / 2; // floats por vetor
+
+	const Config &cfg = *_config;
+	char *tmp1 = ws.tmp1;
+	const char *word = cfg.word;
+	unsigned short *dist = ws.dist;
+	float *peso = ws.peso;
+	const unsigned short *w = cfg.w;
+	const int columns = cfg.l;
+	const int m = cfg.m;
+	const int n = cfg.n;
+	const int lb = cfg.lb;
+	auto& gen = ws.gen;
+	auto& p = ws.p;
+	auto& rnd_pos = ws.rnd_pos;
+	auto& rnd_word = ws.rnd_word;
+	Anel *const anel = ws.anel;
+
+	copy_chars(tmp1, s, m);
+
+	memset(dist, 0, columns * sizeof(unsigned short));
+	for(int j = 0; j < m; ++j)
+	{
+		const unsigned short *row = &w[j * columns];
+		const unsigned short c = static_cast<unsigned char>(s[j]);
+		for(int i = 0; i < n; ++i) dist[i] += row[i] != c;
+	}
+
+	int fitness = *std::max_element(dist, dist + n);
+	int bestfit = fitness;
+
+	// sem colunas mutaveis so existe uma solucao possivel com caracteres das colunas
+	if(bestfit <= lb || ws.mutaveis.empty()) return bestfit;
+
+	const int *mutaveis = ws.mutaveis.data();
+
+	const float SOBE = static_cast<float>(std::exp(BETA)), DESCE = static_cast<float>(std::exp(-BETA));
+	const __m256 UM = _mm256_set1_ps(1.0f), VSOBE = _mm256_set1_ps(SOBE), VDESCE = _mm256_set1_ps(DESCE);
+
+	const int MAX_ITERACOES = static_cast<int>(m * cte);
+
+	for(double T = T0; T > TF_SUAVE; T *= red)
+	{
+		// pesos relativos ao maximo atual, refeitos a cada temperatura: evita overflow,
+		// erro acumulado e pesos presos em zero
+		const int base = fitness;
+		float total = 0;
+		for(int i = 0; i < columns; ++i)
+		{
+			// lanes de preenchimento tem peso 0
+			peso[i] = i < n ? static_cast<float>(std::exp(BETA * (dist[i] - base))) : 0.0f;
+			total += peso[i];
+		}
+
+		const double INV = 1.0 / (BETA * T);
+
+		for(int i = 0; i < MAX_ITERACOES; ++i)
+		{
+			const int pos = mutaveis[rnd_pos(gen)];
+			const char from = tmp1[pos], to = word[pos * columns + rnd_word(gen)];
+
+			if(from == to)
+				continue;
+
+			const unsigned short *row = &w[pos * columns];
+			const __m256i FROM = _mm256_set1_epi32((unsigned char)from), TO = _mm256_set1_epi32((unsigned char)to);
+
+			// as strings com from se afastam (+1) e as com to se aproximam (-1)
+			__m256 vfrom = _mm256_setzero_ps(), vto = _mm256_setzero_ps();
+			for(int v = 0; v < columns; v += LF)
+			{
+				const __m256 P = _mm256_load_ps(peso + v);
+				vfrom = _mm256_add_ps(vfrom, _mm256_and_ps(P, mascara(row + v, FROM)));
+				vto = _mm256_add_ps(vto, _mm256_and_ps(P, mascara(row + v, TO)));
+			}
+
+			const float novo = total + soma(vfrom) * (SOBE - 1) - soma(vto) * (1 - DESCE);
+
+			// Metropolis com delta = F(nova) - F(atual) = ln(novo / total) / BETA
+			if(novo > total && p(gen) >= std::exp(-std::log(static_cast<double>(novo) / total) * INV))
+				continue;
+
+			tmp1[pos] = to;
+
+			__m256 vtotal = _mm256_setzero_ps();
+			for(int v = 0; v < columns; v += LF)
+			{
+				__m256 fator = _mm256_blendv_ps(UM, VSOBE, mascara(row + v, FROM));
+				fator = _mm256_blendv_ps(fator, VDESCE, mascara(row + v, TO));
+				const __m256 P = _mm256_mul_ps(_mm256_load_ps(peso + v), fator);
+				_mm256_store_ps(peso + v, P);
+				vtotal = _mm256_add_ps(vtotal, P);
+			}
+			total = soma(vtotal);
+
+			const V FROM16 = set((unsigned char)from), TO16 = set((unsigned char)to);
+			V maior = _mm256_setzero_si256();
+			for(int v = 0; v < columns; v += L)
+			{
+				const V D = carrega(row + v);
+				const V nd = _mm256_add_epi16(carrega(dist + v), _mm256_sub_epi16(_mm256_cmpeq_epi16(TO16, D), _mm256_cmpeq_epi16(FROM16, D)));
+				guarda(dist + v, nd);
+				maior = _mm256_max_epu16(maior, nd);
+			}
+
+			alignas(ALIGNMENT) unsigned short lanes[L];
+			guarda(lanes, maior);
+			fitness = *std::max_element(lanes, lanes + L);
+
+			if(fitness < bestfit)
+			{
+				bestfit = fitness;
+				copy_chars(s, tmp1, m);
+				if(bestfit <= lb) return bestfit; // otimo comprovado
+			}
+		}
+
+		// colaboracao no anel (somente na versao paralela): igual a local_search, mas comparando F
+		if(anel)
+		{
+			const double energia = base + std::log(static_cast<double>(total)) / BETA;
+
+			Caixa &prox = anel->caixas[(ws.id + 1) % anel->num_threads];
+			{
+				std::lock_guard<std::mutex> lock(prox.mtx);
+				if(prox.fitness == std::numeric_limits<int>::max() || energia < prox.energia)
+				{
+					prox.fitness = fitness;
+					prox.energia = energia;
+					copy_chars(prox.s, tmp1, m);
+					memcpy(prox.dist, dist, columns * sizeof(unsigned short));
+				}
+			}
+
+			Caixa &minha = anel->caixas[ws.id];
+			{
+				std::lock_guard<std::mutex> lock(minha.mtx);
+				if(minha.fitness != std::numeric_limits<int>::max())
+				{
+					const double delta = minha.energia - energia;
+
+					if(delta <= 0 || p(gen) < std::exp(-delta / T))
+					{
+						// os pesos sao refeitos no inicio da proxima temperatura
+						fitness = minha.fitness;
+						copy_chars(tmp1, minha.s, m);
+						memcpy(dist, minha.dist, columns * sizeof(unsigned short));
+						if(fitness < bestfit)
+						{
+							bestfit = fitness;
+							copy_chars(s, tmp1, m);
+						}
+					}
+					minha.fitness = std::numeric_limits<int>::max();
+				}
+			}
+
+			if(bestfit <= lb) anel->otimo = true;
+			if(anel->otimo) return bestfit;
+		}
+	}
+
+	return bestfit;
+}
+
 int ILS::iterated_search(Workspace &ws)
 {
 	// solucao e tmp0 sao trocados durante o laco; o resultado final volta para ws.solucao
@@ -432,8 +618,9 @@ int ILS::iterated_search(Workspace &ws)
 	const int lb = _config->lb;
 	Anel *const anel = ws.anel;
 
-	const double T_INICIAL = -1.0 / std::log(P0_INICIAL);
-	const double T_REINICIO = -1.0 / std::log(P0_REINICIO);
+	const bool suave = _tipo_busca == BuscaLocal::MaximoSuave;
+	const double T_INICIAL = suave ? T0_SUAVE : -1.0 / std::log(P0_INICIAL);
+	const double T_REINICIO = suave ? T0_SUAVE : -1.0 / std::log(P0_REINICIO);
 
 	// especializa a busca local para o numero de vetores de distancias (ate 4 => n <= 64)
 	int (ILS::*busca)(Workspace&, char*, double);
@@ -445,6 +632,8 @@ int ILS::iterated_search(Workspace &ws)
 		case 4:  busca = &ILS::local_search<4>; break;
 		default: busca = &ILS::local_search<0>; break;
 	}
+
+	if(suave) busca = &ILS::local_search_suave;
 
 	int fitness = (this->*busca)(ws, solucao, T_INICIAL);
 	int nivel = 1, vezes = 1;

@@ -17,6 +17,17 @@ inline constexpr int MAX_VEZES = MAX_ITER / 10;
 // alta na primeira chamada, menor nas chamadas apos a perturbacao para nao apaga-la
 inline constexpr double P0_INICIAL = 0.5, P0_REINICIO = 0.1;
 
+// busca local guiada pelo maximo suave F = ln(soma exp(BETA * d_i)) / BETA (ILS 5).
+// F varia bem menos que 1 por movimento, por isso as temperaturas sao menores
+inline constexpr double BETA = 0.2, T0_SUAVE = 0.03, TF_SUAVE = 0.0005;
+
+// criterio que guia a busca local
+enum class BuscaLocal
+{
+	Maximo,     // (maior distancia, numero de strings nela)
+	MaximoSuave // F: considera as distancias de todas as strings
+};
+
 // numero padrao de threads da versao paralela
 inline constexpr int NUM_THREADS = 8;
 
@@ -57,7 +68,7 @@ private:
 class ILS
 {
 public:
-	ILS(std::unique_ptr<Config> config);
+	ILS(std::unique_ptr<Config> config, BuscaLocal tipo_busca = BuscaLocal::Maximo);
 	~ILS();
 
 	void run();
@@ -76,11 +87,16 @@ private:
 	template <int NV>
 	int local_search(Workspace &ws, char *s, double T0);
 
+	// mesmo annealing de local_search, mas aceita os movimentos pela variacao do maximo suave F.
+	// a melhor solucao continua sendo a de menor distancia maxima
+	int local_search_suave(Workspace &ws, char *s, double T0);
+
 	void perturb(Workspace &ws, char *s, int nivel);
 
 	void report(int fitness, const char *solucao, double seconds);
 
 	std::unique_ptr<Config> _config;
+	BuscaLocal _tipo_busca;
 };
 
 }
