@@ -34,6 +34,10 @@ Hamming até as strings da entrada. Implementações de metaheurísticas em C++1
   working tree e me avise o que mudou; eu mesmo faço o commit.
 - Comandos de leitura (`git status`, `git diff`, `git log`) podem ser usados livremente.
 
+### Edição de arquivos
+- **Edite os arquivos do repositório sempre com a ferramenta Edit**, para eu ver o diff no editor.
+  Não altere arquivos por script (Python, `sed`, redirecionamento no shell etc.).
+
 ### Testes
 - **Sempre que possível, teste as alterações.** No mínimo:
   1. Compile com o `makefile` da pasta afetada e garanta que não há erros nem novos warnings.

@@ -89,6 +89,7 @@ private:
 
 	// mesmo annealing de local_search, mas aceita os movimentos pela variacao do maximo suave F.
 	// a melhor solucao continua sendo a de menor distancia maxima
+	template <int NV>
 	int local_search_suave(Workspace &ws, char *s, double T0);
 
 	void perturb(Workspace &ws, char *s, int nivel);

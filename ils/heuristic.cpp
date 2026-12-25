@@ -109,6 +109,23 @@ inline Avaliacao eval_move(const V *d, V *nd, const unsigned short *row, int nv,
 	return {fitness - 1, cdn};
 }
 
+// Metropolis do maximo suave para uma piora (novo > total): rejeita se u >= P, com P = (novo / total)^-inv.
+// exp e log so sao calculados quando os limites de P nao decidem; a decisao e sempre a mesma.
+// com r = novo / total, 2(r - 1)/(r + 1) <= ln r <= r - 1, logo
+// 1 - inv * (r - 1) <= P <= exp(-y) <= 1 / (1 + y + y^2 / 2), y = 2 * inv * (r - 1)/(r + 1)
+inline bool rejeita_piora(double u, double total, double novo, double inv)
+{
+	constexpr double FOLGA = 1e-9; // bem maior que o erro de arredondamento de P
+
+	const double delta = novo - total;
+	const double y = 2 * inv * delta / (novo + total);
+
+	if(u * (1 + y + 0.5 * y * y) >= 1 + FOLGA) return true;
+	if(u <= 1 - inv * delta / total - FOLGA) return false;
+
+	return u >= std::exp(-std::log(novo / total) * inv);
+}
+
 }
 
 // caixa de entrada de uma thread: a anterior no anel escreve, a dona le e esvazia
@@ -442,6 +459,7 @@ int ILS::local_search(Workspace &ws, char *s, double T0)
 	return bestfit;
 }
 
+template <int NV>
 int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 {
 	constexpr int LF = L / 2; // floats por vetor
@@ -456,11 +474,19 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 	const int m = cfg.m;
 	const int n = cfg.n;
 	const int lb = cfg.lb;
+	const int nv = NV > 0 ? NV : columns / L;
+	const int nf = 2 * nv; // vetores de pesos
 	auto& gen = ws.gen;
 	auto& p = ws.p;
 	auto& rnd_pos = ws.rnd_pos;
 	auto& rnd_word = ws.rnd_word;
 	Anel *const anel = ws.anel;
+
+	// com NV fixo distancias e pesos ficam em variaveis locais; no caso geral usam os buffers do Workspace
+	V reg_d[NV > 0 ? NV : 1];
+	__m256 reg_pv[NV > 0 ? 2 * NV : 1];
+	V *const d = NV > 0 ? reg_d : reinterpret_cast<V*>(ws.dist);
+	__m256 *const pv = NV > 0 ? reg_pv : reinterpret_cast<__m256*>(ws.peso);
 
 	copy_chars(tmp1, s, m);
 
@@ -498,6 +524,9 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 			total += peso[i];
 		}
 
+		for(int v = 0; v < nv; ++v) d[v] = carrega(&dist[v * L]);
+		for(int v = 0; v < nf; ++v) pv[v] = _mm256_load_ps(&peso[v * LF]);
+
 		const double INV = 1.0 / (BETA * T);
 
 		for(int i = 0; i < MAX_ITERACOES; ++i)
@@ -513,40 +542,37 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 
 			// as strings com from se afastam (+1) e as com to se aproximam (-1)
 			__m256 vfrom = _mm256_setzero_ps(), vto = _mm256_setzero_ps();
-			for(int v = 0; v < columns; v += LF)
+			for(int v = 0; v < nf; ++v)
 			{
-				const __m256 P = _mm256_load_ps(peso + v);
-				vfrom = _mm256_add_ps(vfrom, _mm256_and_ps(P, mascara(row + v, FROM)));
-				vto = _mm256_add_ps(vto, _mm256_and_ps(P, mascara(row + v, TO)));
+				vfrom = _mm256_add_ps(vfrom, _mm256_and_ps(pv[v], mascara(row + v * LF, FROM)));
+				vto = _mm256_add_ps(vto, _mm256_and_ps(pv[v], mascara(row + v * LF, TO)));
 			}
 
 			const float novo = total + soma(vfrom) * (SOBE - 1) - soma(vto) * (1 - DESCE);
 
 			// Metropolis com delta = F(nova) - F(atual) = ln(novo / total) / BETA
-			if(novo > total && p(gen) >= std::exp(-std::log(static_cast<double>(novo) / total) * INV))
+			if(novo > total && rejeita_piora(p(gen), total, novo, INV))
 				continue;
 
 			tmp1[pos] = to;
 
 			__m256 vtotal = _mm256_setzero_ps();
-			for(int v = 0; v < columns; v += LF)
+			for(int v = 0; v < nf; ++v)
 			{
-				__m256 fator = _mm256_blendv_ps(UM, VSOBE, mascara(row + v, FROM));
-				fator = _mm256_blendv_ps(fator, VDESCE, mascara(row + v, TO));
-				const __m256 P = _mm256_mul_ps(_mm256_load_ps(peso + v), fator);
-				_mm256_store_ps(peso + v, P);
-				vtotal = _mm256_add_ps(vtotal, P);
+				__m256 fator = _mm256_blendv_ps(UM, VSOBE, mascara(row + v * LF, FROM));
+				fator = _mm256_blendv_ps(fator, VDESCE, mascara(row + v * LF, TO));
+				pv[v] = _mm256_mul_ps(pv[v], fator);
+				vtotal = _mm256_add_ps(vtotal, pv[v]);
 			}
 			total = soma(vtotal);
 
 			const V FROM16 = set((unsigned char)from), TO16 = set((unsigned char)to);
 			V maior = _mm256_setzero_si256();
-			for(int v = 0; v < columns; v += L)
+			for(int v = 0; v < nv; ++v)
 			{
-				const V D = carrega(row + v);
-				const V nd = _mm256_add_epi16(carrega(dist + v), _mm256_sub_epi16(_mm256_cmpeq_epi16(TO16, D), _mm256_cmpeq_epi16(FROM16, D)));
-				guarda(dist + v, nd);
-				maior = _mm256_max_epu16(maior, nd);
+				const V D = carrega(row + v * L);
+				d[v] = _mm256_add_epi16(d[v], _mm256_sub_epi16(_mm256_cmpeq_epi16(TO16, D), _mm256_cmpeq_epi16(FROM16, D)));
+				maior = _mm256_max_epu16(maior, d[v]);
 			}
 
 			alignas(ALIGNMENT) unsigned short lanes[L];
@@ -560,6 +586,9 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 				if(bestfit <= lb) return bestfit; // otimo comprovado
 			}
 		}
+
+		// dist e lido pelo anel e ao refazer os pesos na proxima temperatura
+		for(int v = 0; v < nv; ++v) guarda(&dist[v * L], d[v]);
 
 		// colaboracao no anel (somente na versao paralela): igual a local_search, mas comparando F
 		if(anel)
@@ -626,14 +655,12 @@ int ILS::iterated_search(Workspace &ws)
 	int (ILS::*busca)(Workspace&, char*, double);
 	switch(_config->l / L)
 	{
-		case 1:  busca = &ILS::local_search<1>; break;
-		case 2:  busca = &ILS::local_search<2>; break;
-		case 3:  busca = &ILS::local_search<3>; break;
-		case 4:  busca = &ILS::local_search<4>; break;
-		default: busca = &ILS::local_search<0>; break;
+		case 1:  busca = suave ? &ILS::local_search_suave<1> : &ILS::local_search<1>; break;
+		case 2:  busca = suave ? &ILS::local_search_suave<2> : &ILS::local_search<2>; break;
+		case 3:  busca = suave ? &ILS::local_search_suave<3> : &ILS::local_search<3>; break;
+		case 4:  busca = suave ? &ILS::local_search_suave<4> : &ILS::local_search<4>; break;
+		default: busca = suave ? &ILS::local_search_suave<0> : &ILS::local_search<0>; break;
 	}
-
-	if(suave) busca = &ILS::local_search_suave;
 
 	int fitness = (this->*busca)(ws, solucao, T_INICIAL);
 	int nivel = 1, vezes = 1;
