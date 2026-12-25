@@ -315,8 +315,8 @@ de minimizar a complexidade.
 * $\epsilon$ = $10^{-2}$
 * $\beta$ = $0.3$
 
-### Busca local da versão 5 (/ils/ils-5)
-A versão 5 usa a solução inicial 1 e o mesmo ILS das demais, mas a busca local é guiada por um
+### Busca local das versões 5 a 8 (/ils/ils-5 a /ils/ils-8)
+As versões 5, 6, 7 e 8 usam, respectivamente, as soluções iniciais 1, 2, 3 e 4 e o mesmo ILS das demais, mas a busca local é guiada por um
 máximo suave, que considera as distâncias de todas as strings e não só as que estão na distância máxima:
 
 $$F(T) = \frac{1}{\beta} \ln \sum_{i=1}^{n} e^{\beta \cdot d(S_i, T)}$$

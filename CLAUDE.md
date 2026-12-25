@@ -9,8 +9,9 @@ strings de mesmo comprimento `m`, encontrar uma string `T` que minimize a maior 
 Hamming até as strings da entrada. Implementações de metaheurísticas em C++17:
 
 - `sa/sa-N/` — Simulated Annealing (variantes 1 a 4); `sa/sa-N/sap-N/` — versões paralelas
-- `ils/ils-N/` — Iterated Local Search (variantes 1 a 5), compartilham `ils/heuristic.{h,cpp}`;
-  1 a 4 diferem na solução inicial, a 5 usa a solução inicial da 1 e outro critério na busca local
+- `ils/ils-N/` — Iterated Local Search (variantes 1 a 8), compartilham `ils/heuristic.{h,cpp}`;
+  1 a 4 diferem na solução inicial, 5 a 8 repetem as soluções iniciais de 1 a 4 com outro critério
+  na busca local
 - `ga/` — Algoritmo Genético
 - `Teste/` — utilitário que roda um executável várias vezes sobre uma lista de instâncias
 - `instancias/` — instâncias de benchmark (McClure, Hufsky, Chimani, aleatórias). **Não editar.**

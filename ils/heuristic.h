@@ -17,7 +17,7 @@ inline constexpr int MAX_VEZES = MAX_ITER / 10;
 // alta na primeira chamada, menor nas chamadas apos a perturbacao para nao apaga-la
 inline constexpr double P0_INICIAL = 0.5, P0_REINICIO = 0.1;
 
-// busca local guiada pelo maximo suave F = ln(soma exp(BETA * d_i)) / BETA (ILS 5).
+// busca local guiada pelo maximo suave F = ln(soma exp(BETA * d_i)) / BETA (ILS 5 a 8).
 // F varia bem menos que 1 por movimento, por isso as temperaturas sao menores
 inline constexpr double BETA = 0.2, T0_SUAVE = 0.03, TF_SUAVE = 0.0005;
 
