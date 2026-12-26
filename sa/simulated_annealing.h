@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdlib>
 #include <string>
 #include <vector>
 #include <random>
@@ -11,6 +12,32 @@ namespace csp
 inline constexpr double zero = 1e-3;
 inline constexpr double red = 0.99;
 inline constexpr double TMAX = 500;
+
+// SA guiado pelo maximo suave F = ln(soma exp(beta * d_i)) / beta (SA 5 a 8), como a busca local do ILS 5 a 8.
+// beta cresce conforme a temperatura cai: baixo, F considera todas as strings; alto, aproxima a maior distancia.
+// o beta final e maior que o do ILS porque ha um unico resfriamento: nao ha outra busca para escapar quando o
+// minimo de F nao coincide com a menor distancia maxima.
+// F varia bem menos que 1 por movimento, por isso as temperaturas sao menores
+inline constexpr double BETA_INICIAL = 0.2, BETA_FINAL = 2.0, T0_SUAVE = 0.03, TF_SUAVE = 0.0005;
+
+// movimentos por temperatura = VEZES_M * m; no total, quase o mesmo numero de movimentos do SA 1 a 4
+inline constexpr int VEZES_M = 3;
+
+inline constexpr int ALIGNMENT = 32;
+inline constexpr int L = 16; // distancias de 16 bits por vetor
+
+// criterio que guia o SA
+enum class Criterio
+{
+	Maximo,     // maior distancia
+	MaximoSuave // F: considera as distancias de todas as strings
+};
+
+// memoria alinhada para SIMD
+struct Libera { void operator()(void *ptr) const { std::free(ptr); } };
+
+template <typename T>
+using Alinhado = std::unique_ptr<T[], Libera>;
 
 // numero padrao de threads da versao paralela
 inline constexpr int NUM_THREADS = 8;
@@ -35,12 +62,20 @@ public:
 	std::vector<std::string> word_t;
 	std::vector<char> alpha;
 
+	// preenchidos por prepara_suave
+	int l = 0;                  // n arredondado para um multiplo de L
+	int lb = 0;                 // limite inferior: max_{i<j} ceil(d(S_i, S_j) / 2)
+	Alinhado<unsigned short> w; // word_t com l caracteres de 16 bits por coluna
+
 	std::mt19937 gen;
 	std::uniform_real_distribution<double> p;
 	std::uniform_int_distribution<int> rnd_pos, rnd_word; // rnd_pos sorteia um indice de mutaveis
 
 	// escreve em solucao (m caracteres) a solucao inicial usando o gerador gen
 	virtual void initial_solution(std::string& solucao, std::mt19937 &gen) = 0;
+
+	// calcula os dados usados somente pelo criterio do maximo suave
+	void prepara_suave();
 
 private:
 	void load(const char* filename);
@@ -49,7 +84,7 @@ private:
 class SimulatedAnnealing
 {
 public:
-    SimulatedAnnealing(std::unique_ptr<Config> cfg);
+    SimulatedAnnealing(std::unique_ptr<Config> cfg, Criterio criterio = Criterio::Maximo);
 
     void run();
 
@@ -59,14 +94,27 @@ public:
 
 private:
 
+    // executa o SA do criterio escolhido
+    int busca(Workspace &ws);
+
     // laco do SA a partir de ws.solucao; devolve o melhor fitness (tambem em ws.fitness)
     int anneal(Workspace &ws);
+
+    // mesmo laco, mas aceita os movimentos pela variacao do maximo suave F. a melhor solucao continua sendo a de
+    // menor distancia maxima. NV = numero de vetores de L distancias (l / L); NV = 0 => tamanho definido em
+    // tempo de execucao
+    template <int NV>
+    int anneal_suave(Workspace &ws);
+
+    // escolhe a especializacao de anneal_suave para a instancia
+    int busca_suave(Workspace &ws);
 
     void report(int fitness, const std::string& solucao, double seconds);
 
     int check(const std::string& s);
 
     std::unique_ptr<Config> _config;
+    Criterio _criterio;
 };
 
 }

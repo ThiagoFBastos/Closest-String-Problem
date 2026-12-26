@@ -23,8 +23,8 @@ INSTANCIAS = RAIZ / "instancias"
 # nome: (título, executável, tabelas); cada tabela é o conjunto de variantes
 # comparadas entre si no ER% e no desvio padrão
 ALGORITMOS = {
-    "sa": ("SA", "sa/sa-{v}/sa", [[1, 2, 3, 4]]),
-    "sap": ("SA paralelo", "sa/sa-{v}/sap-{v}/sa", [[1, 2, 3, 4]]),
+    "sa": ("SA", "sa/sa-{v}/sa", [[1, 2, 3, 4], [5, 6, 7, 8]]),
+    "sap": ("SA paralelo", "sa/sa-{v}/sap-{v}/sa", [[1, 2, 3, 4], [5, 6, 7, 8]]),
     "ils": ("ILS", "ils/ils-{v}/ils", [[1, 2, 3, 4], [5, 6, 7, 8]]),
     "ilsp": ("ILS paralelo", "ils/ils-{v}/parallel/ils", [[1, 2, 3, 4], [5, 6, 7, 8]]),
     "ga": ("GA", "ga/ga", [[None]]),

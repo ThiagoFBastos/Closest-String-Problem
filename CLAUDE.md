@@ -8,7 +8,9 @@ TCC de Ciência da Computação sobre o **Closest String Problem (CSP)**: dado u
 strings de mesmo comprimento `m`, encontrar uma string `T` que minimize a maior distância de
 Hamming até as strings da entrada. Implementações de metaheurísticas em C++17:
 
-- `sa/sa-N/` — Simulated Annealing (variantes 1 a 4); `sa/sa-N/sap-N/` — versões paralelas
+- `sa/sa-N/` — Simulated Annealing (variantes 1 a 8), compartilham `sa/simulated_annealing.{h,cpp}`;
+  1 a 4 diferem na solução inicial, 5 a 8 repetem as soluções iniciais de 1 a 4 com outro critério
+  de aceitação; `sa/sa-N/sap-N/` — versões paralelas
 - `ils/ils-N/` — Iterated Local Search (variantes 1 a 8), compartilham `ils/heuristic.{h,cpp}`;
   1 a 4 diferem na solução inicial, 5 a 8 repetem as soluções iniciais de 1 a 4 com outro critério
   na busca local

@@ -1,6 +1,7 @@
 #include "simulated_annealing.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -12,8 +13,31 @@
 #include <mutex>
 #include <thread>
 
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
+
 namespace csp
 {
+
+namespace
+{
+
+// n elementos zerados e alinhados em ALIGNMENT
+template <typename T>
+Alinhado<T> aloca(std::size_t n)
+{
+    void *ptr = nullptr;
+    if(posix_memalign(&ptr, ALIGNMENT, n * sizeof(T)) != 0)
+    {
+        std::cerr << "falha ao alocar memoria\n";
+        std::exit(EXIT_FAILURE);
+    }
+    std::memset(ptr, 0, n * sizeof(T));
+    return Alinhado<T>(static_cast<T*>(ptr));
+}
+
+}
 
 // caixa de entrada de uma thread: a anterior no anel escreve, a dona le e esvazia
 struct Caixa
@@ -28,6 +52,7 @@ struct Anel
 {
     int num_threads;
     std::unique_ptr<Caixa[]> caixas;
+    std::atomic<bool> otimo{false}; // alguma thread atingiu o limite inferior (somente no maximo suave)
 
     Anel(const Config &cfg, int num_threads)
         : num_threads(num_threads)
@@ -120,16 +145,53 @@ void Config::load(const char *filename)
             mutaveis.push_back(j);
     }
 
-    rnd_pos = std::uniform_int_distribution<int>(0, static_cast<int>(mutaveis.size()) - 1);
+    rnd_pos = std::uniform_int_distribution<int>(0, std::max(0, static_cast<int>(mutaveis.size()) - 1));
     rnd_word = std::uniform_int_distribution<int>(0, n - 1);
-	
-	fs.close();	
+
+	fs.close();
 }
 
-SimulatedAnnealing::SimulatedAnnealing(std::unique_ptr<Config> cfg)
-    : _config(std::move(cfg))
+void Config::prepara_suave()
 {
+    // as distancias sao guardadas em 16 bits
+    if(m >= 65535)
+    {
+        std::cerr << "m grande demais para distancias de 16 bits\n";
+        std::exit(EXIT_FAILURE);
+    }
 
+    l = n + (L - n % L) % L;
+    w = aloca<unsigned short>(static_cast<std::size_t>(l) * m);
+
+    for(int j = 0; j < m; ++j)
+        for(int i = 0; i < n; ++i)
+            w[static_cast<std::size_t>(j) * l + i] = static_cast<unsigned char>(word_t[j][i]);
+
+    // para quaisquer i, j vale d(S_i, S_j) <= d(S_i, T) + d(T, S_j)
+    lb = 0;
+    std::vector<unsigned short> dist(l);
+
+    for(int i = 0; i < n; ++i)
+    {
+        std::fill(dist.begin(), dist.end(), 0);
+
+        for(int j = 0; j < m; ++j)
+        {
+            const unsigned short *row = &w[static_cast<std::size_t>(j) * l];
+            const unsigned short c = row[i];
+            for(int k = 0; k < l; ++k) dist[k] += row[k] != c;
+        }
+
+        // as posicoes de n a l - 1 sao preenchimento
+        for(int k = i + 1; k < n; ++k) lb = std::max(lb, (dist[k] + 1) / 2);
+    }
+}
+
+SimulatedAnnealing::SimulatedAnnealing(std::unique_ptr<Config> cfg, Criterio criterio)
+    : _config(std::move(cfg))
+    , _criterio(criterio)
+{
+    if(_criterio == Criterio::MaximoSuave) _config->prepara_suave();
 }
 
 void SimulatedAnnealing::run()
@@ -141,7 +203,7 @@ void SimulatedAnnealing::run()
 
     _config->initial_solution(ws.solucao, ws.gen);
 
-    const int fitness = anneal(ws);
+    const int fitness = busca(ws);
 
     const auto ending = std::chrono::steady_clock::now();
 
@@ -168,7 +230,7 @@ void SimulatedAnnealing::run_parallel(int num_threads)
     threads.reserve(num_threads);
 
     for(int i = 0; i < num_threads; ++i)
-        threads.emplace_back([this, &w = *ws[i]] { anneal(w); });
+        threads.emplace_back([this, &w = *ws[i]] { busca(w); });
 
     for(auto &t : threads) t.join();
 
@@ -179,6 +241,11 @@ void SimulatedAnnealing::run_parallel(int num_threads)
     const auto ending = std::chrono::steady_clock::now();
 
     report(ws[best]->fitness, ws[best]->solucao, std::chrono::duration<double>(ending - starting).count());
+}
+
+int SimulatedAnnealing::busca(Workspace &ws)
+{
+    return _criterio == Criterio::MaximoSuave ? busca_suave(ws) : anneal(ws);
 }
 
 int SimulatedAnnealing::anneal(Workspace &ws)
@@ -291,6 +358,269 @@ int SimulatedAnnealing::anneal(Workspace &ws)
     ws.fitness = bestfit;
     return bestfit;
 }
+
+#ifdef __AVX2__
+
+namespace
+{
+
+using V = __m256i;
+
+inline V carrega(const void *ptr) { return _mm256_load_si256(static_cast<const V*>(ptr)); }
+
+inline void guarda(void *ptr, V v) { _mm256_store_si256(static_cast<V*>(ptr), v); }
+
+inline V set(int x) { return _mm256_set1_epi16(static_cast<short>(x)); }
+
+inline float soma(__m256 v)
+{
+    const __m128 q = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    const __m128 d = _mm_add_ps(q, _mm_movehl_ps(q, q));
+    return _mm_cvtss_f32(_mm_add_ss(d, _mm_movehdup_ps(d)));
+}
+
+// mascaras das lanes (de 32 bits) cujo caractere em row e igual a c
+inline __m256 mascara(const unsigned short *row, __m256i c)
+{
+    const __m256i r = _mm256_cvtepu16_epi32(_mm_load_si128(reinterpret_cast<const __m128i*>(row)));
+    return _mm256_castsi256_ps(_mm256_cmpeq_epi32(r, c));
+}
+
+// Metropolis do maximo suave para uma piora (novo > total): rejeita se u >= P, com P = (novo / total)^-inv.
+// exp e log so sao calculados quando os limites de P nao decidem; a decisao e sempre a mesma.
+// com r = novo / total, 2(r - 1)/(r + 1) <= ln r <= r - 1, logo
+// 1 - inv * (r - 1) <= P <= exp(-y) <= 1 / (1 + y + y^2 / 2), y = 2 * inv * (r - 1)/(r + 1)
+inline bool rejeita_piora(double u, double total, double novo, double inv)
+{
+    constexpr double FOLGA = 1e-9; // bem maior que o erro de arredondamento de P
+
+    const double delta = novo - total;
+    const double y = 2 * inv * delta / (novo + total);
+
+    if(u * (1 + y + 0.5 * y * y) >= 1 + FOLGA) return true;
+    if(u <= 1 - inv * delta / total - FOLGA) return false;
+
+    return u >= std::exp(-std::log(novo / total) * inv);
+}
+
+// F = ln(soma exp(beta * d_i)) / beta, com os expoentes relativos ao maximo para evitar overflow
+template <typename T>
+double maximo_suave(const T *dist, int n, double beta)
+{
+    const int maior = *std::max_element(dist, dist + n);
+    double total = 0;
+    for(int i = 0; i < n; ++i) total += std::exp(beta * (dist[i] - maior));
+    return maior + std::log(total) / beta;
+}
+
+}
+
+template <int NV>
+int SimulatedAnnealing::anneal_suave(Workspace &ws)
+{
+    constexpr int LF = L / 2; // floats por vetor
+
+    const int n = _config->n;
+    const int m = _config->m;
+    const int l = _config->l;
+    const int lb = _config->lb;
+    const int nv = NV > 0 ? NV : l / L;
+    const int nf = 2 * nv; // vetores de pesos
+    const unsigned short *w = _config->w.get();
+    const auto& word_t = _config->word_t;
+    const auto& mutaveis = _config->mutaveis;
+    auto& solucao = ws.solucao;
+    auto& candidato = ws.candidato;
+    auto& rnd_pos = ws.rnd_pos;
+    auto& rnd_word = ws.rnd_word;
+    auto& p = ws.p;
+    auto& gen = ws.gen;
+    Anel *const anel = ws.anel;
+
+    const auto dist = aloca<unsigned short>(l);
+    const auto peso = aloca<float>(l); // exp(beta * (dist - base)) de cada string
+
+    // com NV fixo distancias e pesos ficam em variaveis locais; no caso geral usam os buffers acima
+    V reg_d[NV > 0 ? NV : 1];
+    __m256 reg_pv[NV > 0 ? 2 * NV : 1];
+    V *const d = NV > 0 ? reg_d : reinterpret_cast<V*>(dist.get());
+    __m256 *const pv = NV > 0 ? reg_pv : reinterpret_cast<__m256*>(peso.get());
+
+    candidato = solucao;
+
+    for(int j = 0; j < m; ++j)
+        for(int i = 0; i < n; ++i)
+            dist[i] += word_t[j][i] != candidato[j];
+
+    int fitness = *std::max_element(dist.get(), dist.get() + n);
+    int bestfit = fitness;
+
+    // sem colunas mutaveis so existe uma solucao possivel com caracteres das colunas
+    if(bestfit <= lb || mutaveis.empty()) return bestfit;
+
+    const __m256 UM = _mm256_set1_ps(1.0f);
+
+    for(double T = T0_SUAVE; T > TF_SUAVE; T *= red)
+    {
+        // crescimento geometrico de BETA_INICIAL (em T0_SUAVE) a BETA_FINAL (em TF_SUAVE)
+        const double feito = std::log(T / T0_SUAVE) / std::log(TF_SUAVE / T0_SUAVE);
+        const double beta = BETA_INICIAL * std::pow(BETA_FINAL / BETA_INICIAL, feito);
+        const float SOBE = static_cast<float>(std::exp(beta)), DESCE = static_cast<float>(std::exp(-beta));
+        const __m256 VSOBE = _mm256_set1_ps(SOBE), VDESCE = _mm256_set1_ps(DESCE);
+
+        // pesos relativos ao maximo atual, refeitos a cada temperatura: evita overflow,
+        // erro acumulado e pesos presos em zero
+        const int base = fitness;
+        float total = 0;
+        for(int i = 0; i < l; ++i)
+        {
+            // lanes de preenchimento tem peso 0
+            peso[i] = i < n ? static_cast<float>(std::exp(beta * (dist[i] - base))) : 0.0f;
+            total += peso[i];
+        }
+
+        for(int v = 0; v < nv; ++v) d[v] = carrega(&dist[v * L]);
+        for(int v = 0; v < nf; ++v) pv[v] = _mm256_load_ps(&peso[v * LF]);
+
+        const double INV = 1.0 / (beta * T);
+
+        for(int i = 0; i < VEZES_M * m; ++i)
+        {
+            const int pos = mutaveis[rnd_pos(gen)];
+            const int idx = rnd_word(gen);
+            const char from = candidato[pos], to = word_t[pos][idx];
+
+            if(from == to)
+                continue;
+
+            const unsigned short *row = &w[static_cast<std::size_t>(pos) * l];
+            const __m256i FROM = _mm256_set1_epi32((unsigned char)from), TO = _mm256_set1_epi32((unsigned char)to);
+
+            // as strings com from se afastam (+1) e as com to se aproximam (-1)
+            __m256 vfrom = _mm256_setzero_ps(), vto = _mm256_setzero_ps();
+            for(int v = 0; v < nf; ++v)
+            {
+                vfrom = _mm256_add_ps(vfrom, _mm256_and_ps(pv[v], mascara(row + v * LF, FROM)));
+                vto = _mm256_add_ps(vto, _mm256_and_ps(pv[v], mascara(row + v * LF, TO)));
+            }
+
+            const float novo = total + soma(vfrom) * (SOBE - 1) - soma(vto) * (1 - DESCE);
+
+            // Metropolis com delta = F(nova) - F(atual) = ln(novo / total) / beta
+            if(novo > total && rejeita_piora(p(gen), total, novo, INV))
+                continue;
+
+            candidato[pos] = to;
+
+            __m256 vtotal = _mm256_setzero_ps();
+            for(int v = 0; v < nf; ++v)
+            {
+                __m256 fator = _mm256_blendv_ps(UM, VSOBE, mascara(row + v * LF, FROM));
+                fator = _mm256_blendv_ps(fator, VDESCE, mascara(row + v * LF, TO));
+                pv[v] = _mm256_mul_ps(pv[v], fator);
+                vtotal = _mm256_add_ps(vtotal, pv[v]);
+            }
+            total = soma(vtotal);
+
+            const V FROM16 = set((unsigned char)from), TO16 = set((unsigned char)to);
+            V maior = _mm256_setzero_si256();
+            for(int v = 0; v < nv; ++v)
+            {
+                const V D = carrega(row + v * L);
+                d[v] = _mm256_add_epi16(d[v], _mm256_sub_epi16(_mm256_cmpeq_epi16(TO16, D), _mm256_cmpeq_epi16(FROM16, D)));
+                maior = _mm256_max_epu16(maior, d[v]);
+            }
+
+            alignas(ALIGNMENT) unsigned short lanes[L];
+            guarda(lanes, maior);
+            fitness = *std::max_element(lanes, lanes + L);
+
+            if(fitness < bestfit)
+            {
+                bestfit = fitness;
+                std::copy(candidato.begin(), candidato.end(), solucao.begin());
+                if(bestfit <= lb) return bestfit; // otimo comprovado
+            }
+        }
+
+        // dist e lido pelo anel e ao refazer os pesos na proxima temperatura
+        for(int v = 0; v < nv; ++v) guarda(&dist[v * L], d[v]);
+
+        // colaboracao no anel (somente na versao paralela): igual a anneal, mas comparando F.
+        // cada thread pode estar em um beta e F so e comparavel com o mesmo beta: quem decide avalia as duas
+        // solucoes com o seu, a partir das distancias
+        if(anel)
+        {
+            const double energia = maximo_suave(dist.get(), n, beta);
+
+            Caixa &prox = anel->caixas[(ws.id + 1) % anel->num_threads];
+            {
+                std::lock_guard<std::mutex> lock(prox.mtx);
+                if(prox.fitness == std::numeric_limits<int>::max() || energia < maximo_suave(prox.dist.data(), n, beta))
+                {
+                    prox.fitness = fitness;
+                    std::copy(candidato.begin(), candidato.end(), prox.s.begin());
+                    std::copy(dist.get(), dist.get() + n, prox.dist.begin());
+                }
+            }
+
+            Caixa &minha = anel->caixas[ws.id];
+            {
+                std::lock_guard<std::mutex> lock(minha.mtx);
+                if(minha.fitness != std::numeric_limits<int>::max())
+                {
+                    const double delta = maximo_suave(minha.dist.data(), n, beta) - energia;
+
+                    if(delta <= 0 || p(gen) < std::exp(-delta / T))
+                    {
+                        // os pesos sao refeitos no inicio da proxima temperatura
+                        fitness = minha.fitness;
+                        std::copy(minha.s.begin(), minha.s.end(), candidato.begin());
+                        std::copy(minha.dist.begin(), minha.dist.end(), dist.get());
+                        if(fitness < bestfit)
+                        {
+                            bestfit = fitness;
+                            std::copy(candidato.begin(), candidato.end(), solucao.begin());
+                        }
+                    }
+                    minha.fitness = std::numeric_limits<int>::max();
+                }
+            }
+
+            if(bestfit <= lb || anel->otimo) return bestfit;
+        }
+    }
+
+    return bestfit;
+}
+
+int SimulatedAnnealing::busca_suave(Workspace &ws)
+{
+    // especializa para o numero de vetores de distancias (ate 4 => n <= 64)
+    switch(_config->l / L)
+    {
+        case 1:  ws.fitness = anneal_suave<1>(ws); break;
+        case 2:  ws.fitness = anneal_suave<2>(ws); break;
+        case 3:  ws.fitness = anneal_suave<3>(ws); break;
+        case 4:  ws.fitness = anneal_suave<4>(ws); break;
+        default: ws.fitness = anneal_suave<0>(ws); break;
+    }
+
+    // as demais threads param na proxima troca
+    if(ws.anel && ws.fitness <= _config->lb) ws.anel->otimo = true;
+
+    return ws.fitness;
+}
+
+#else
+
+int SimulatedAnnealing::busca_suave(Workspace &)
+{
+    std::cerr << "o SA 5 a 8 precisa de um processador com AVX2\n";
+    std::exit(EXIT_FAILURE);
+}
+
+#endif
 
 void SimulatedAnnealing::report(int fitness, const std::string& solucao, double seconds)
 {

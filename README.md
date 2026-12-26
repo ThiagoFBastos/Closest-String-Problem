@@ -97,6 +97,34 @@ Algoritmos de solução inicial 1, 2, 3 e 4
 * $\rho$ = $0.99$
 * $T_0$ = 500
 
+### Versões 5 a 8 (/sa/sa-5 a /sa/sa-8)
+As versões 5, 6, 7 e 8 usam, respectivamente, as soluções iniciais 1, 2, 3 e 4, mas os movimentos são aceitos pela variação de um máximo
+suave, que considera as distâncias de todas as strings e não só a maior delas. É o mesmo critério da busca local do ILS 5 a 8:
+
+$$F(T) = \frac{1}{\beta} \ln \sum_{i=1}^{n} e^{\beta \cdot d(S_i, T)}$$
+
+A melhor solução continua sendo a de menor distância máxima.
+
+O $\beta$ cresce geometricamente, do valor inicial ao final, conforme a temperatura cai. No começo, com $\beta$ baixo, o algoritmo considera as
+distâncias de todas as strings; no fim, com $\beta$ alto, $F$ se aproxima da distância máxima.
+
+O $\beta$ final é maior que o do ILS porque aqui há um único resfriamento. Em algumas instâncias, o mínimo de $F$ não coincide com a menor
+distância máxima. O ILS contorna isso com novas buscas locais, enquanto o SA precisa que $F$ termine mais próximo da distância máxima.
+
+A execução termina antes do fim do resfriamento se a solução atingir o limite inferior $\max_{i < j} \lceil d(S_i, S_j) / 2 \rceil$. Na
+versão paralela, todas as threads param quando uma delas o atinge, e cada thread compara a solução recebida e a sua calculando $F$ com o seu
+próprio $\beta$.
+
+Estas versões precisam de um processador com AVX2.
+
+#### Parâmetros
+* $\beta$ inicial = 0.2
+* $\beta$ final = 2.0
+* temperatura inicial = 0.03
+* temperatura final = 0.0005
+* $\rho$ = 0.99
+* movimentos por temperatura = $3m$
+
 ### Experimentos
 
 Os testes foram realizados em um computador rodando o Ubuntu 18.04.3 LTS,

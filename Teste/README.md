@@ -50,6 +50,6 @@ Significado dos campos:
 - `σ`: desvio padrão populacional entre as médias das variantes;
 - `*`: a melhor média é igual ao `lb`.
 
-No ILS, as variantes 1 a 4 e 5 a 8 saem em tabelas separadas, cada uma com seu `ER%` e `σ`, porque usam buscas locais diferentes.
+No SA e no ILS, as variantes 1 a 4 e 5 a 8 saem em tabelas separadas, cada uma com seu `ER%` e `σ`, porque usam critérios diferentes: a maior distância nas primeiras e o máximo suave nas demais.
 
 O `lb` e o `ub` são lidos de `instancias/results_*.csv`. Eles diferem das tabelas do README principal em duas instâncias: McClure-586-20-12-98 (77/77 em vez de 76/76) e McClure-586-20-6-100 (72/72 em vez de 72/77).
