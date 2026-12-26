@@ -277,7 +277,14 @@ int SimulatedAnnealing::anneal(Workspace &ws)
 	}
 	
 	int bestfit = fitness;
-	
+
+    // sem colunas mutaveis so existe uma solucao possivel com caracteres das colunas
+    if(mutaveis.empty())
+    {
+        ws.fitness = bestfit;
+        return bestfit;
+    }
+
 	while(T > zero)
     {
         const double THRESHOLD = exp(-1.0 / T);
