@@ -13,9 +13,11 @@
 #include <mutex>
 #include <thread>
 
-#ifdef __AVX2__
-#include <immintrin.h>
+#ifndef __AVX2__
+#error "o SA precisa de AVX2: compile com -mavx2 ou -march=native em um processador com suporte"
 #endif
+
+#include <immintrin.h>
 
 namespace csp
 {
@@ -257,8 +259,6 @@ int SimulatedAnnealing::busca(Workspace &ws)
 
 // distancias da solucao corrente usadas por anneal. um movimento troca from por to na posicao pos:
 // avalia devolve a maior distancia depois dele e aplica efetiva o ultimo movimento avaliado
-#ifdef __AVX2__
-
 namespace
 {
 
@@ -310,7 +310,7 @@ public:
         return _mm256_testz_si256(eq, eq) ? fitness - 1 : fitness;
     }
 
-    void aplica(int, char, char)
+    void aplica()
     {
         const int cnt = NV > 0 ? NV : nv;
         for(int v = 0; v < cnt; ++v) atual()[v] = nova()[v];
@@ -343,55 +343,7 @@ private:
 
 }
 
-#else
-
-namespace
-{
-
-class DistanciasEscalar
-{
-public:
-    DistanciasEscalar(const Config &cfg, const std::vector<int> &dist)
-        : word_t(cfg.word_t)
-        , n(cfg.n)
-        , d(dist)
-    {
-
-    }
-
-    int avalia(int pos, char from, char to, int) const
-    {
-        const auto& col = word_t[pos];
-        int fit {};
-        for(int i = 0; i < n; ++i)
-            fit = std::max(fit, d[i] + (col[i] == from) - (col[i] == to));
-        return fit;
-    }
-
-    void aplica(int pos, char from, char to)
-    {
-        const auto& col = word_t[pos];
-        for(int i = 0; i < n; ++i)
-            d[i] += (col[i] == from) - (col[i] == to);
-    }
-
-    // copia as distancias para dest (n elementos)
-    void envia(std::vector<int> &dest) const { std::copy(d.begin(), d.end(), dest.begin()); }
-
-    // substitui as distancias pelas de orig (n elementos)
-    void recebe(const std::vector<int> &orig) { std::copy(orig.begin(), orig.end(), d.begin()); }
-
-private:
-    const std::vector<std::string> &word_t;
-    int n;
-    std::vector<int> d;
-};
-
-}
-
-#endif
-
-template <typename Distancias>
+template <int NV>
 int SimulatedAnnealing::anneal(Workspace &ws)
 {
     const int n = _config->n;
@@ -426,7 +378,7 @@ int SimulatedAnnealing::anneal(Workspace &ws)
     // sem colunas mutaveis so existe uma solucao possivel com caracteres das colunas
     if(bestfit <= lb || mutaveis.empty()) return bestfit;
 
-    Distancias distancias(*_config, dist);
+    DistanciasAVX2<NV> distancias(*_config, dist);
 
 	while(T > zero)
     {
@@ -457,7 +409,7 @@ int SimulatedAnnealing::anneal(Workspace &ws)
 					if(bestfit <= lb) return bestfit; // otimo comprovado
 				}
 
-				distancias.aplica(pos, from, to);
+				distancias.aplica();
 			}
 		}
 
@@ -507,18 +459,16 @@ int SimulatedAnnealing::anneal(Workspace &ws)
     return bestfit;
 }
 
-#ifdef __AVX2__
-
 int SimulatedAnnealing::busca_maximo(Workspace &ws)
 {
     // especializa para o numero de vetores de distancias (ate 4 => n <= 64)
     switch(_config->l / L)
     {
-        case 1:  return anneal<DistanciasAVX2<1>>(ws);
-        case 2:  return anneal<DistanciasAVX2<2>>(ws);
-        case 3:  return anneal<DistanciasAVX2<3>>(ws);
-        case 4:  return anneal<DistanciasAVX2<4>>(ws);
-        default: return anneal<DistanciasAVX2<0>>(ws);
+        case 1:  return anneal<1>(ws);
+        case 2:  return anneal<2>(ws);
+        case 3:  return anneal<3>(ws);
+        case 4:  return anneal<4>(ws);
+        default: return anneal<0>(ws);
     }
 }
 
@@ -759,21 +709,6 @@ int SimulatedAnnealing::busca_suave(Workspace &ws)
         default: return anneal_suave<0>(ws);
     }
 }
-
-#else
-
-int SimulatedAnnealing::busca_maximo(Workspace &ws)
-{
-    return anneal<DistanciasEscalar>(ws);
-}
-
-int SimulatedAnnealing::busca_suave(Workspace &)
-{
-    std::cerr << "o SA 5 a 8 precisa de um processador com AVX2\n";
-    std::exit(EXIT_FAILURE);
-}
-
-#endif
 
 void SimulatedAnnealing::report(int fitness, const std::string& solucao, double seconds)
 {

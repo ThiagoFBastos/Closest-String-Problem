@@ -101,8 +101,8 @@ Algoritmos de solução inicial 1, 2, 3 e 4
 Em todas as versões, a execução termina antes do fim do resfriamento se a solução atingir o limite inferior
 $\max_{i < j} \lceil d(S_i, S_j) / 2 \rceil$. Na versão paralela, todas as threads param quando uma delas o atinge.
 
-As versões 1 a 4 calculam as distâncias com instruções AVX2 quando o processador as possui. Sem AVX2, usam código escalar, mais lento, que
-com a mesma semente chega às mesmas soluções. Os tempos das tabelas abaixo foram medidos antes da parada no limite inferior e do uso de AVX2.
+Todas as versões calculam as distâncias com instruções AVX2 e não compilam sem suporte a elas. Os tempos das tabelas abaixo foram medidos
+antes da parada no limite inferior e do uso de AVX2.
 
 ### Versões 5 a 8 (/sa/sa-5 a /sa/sa-8)
 As versões 5, 6, 7 e 8 usam, respectivamente, as soluções iniciais 1, 2, 3 e 4, mas os movimentos são aceitos pela variação de um máximo
@@ -119,8 +119,6 @@ O $\beta$ final é maior que o do ILS porque aqui há um único resfriamento. Em
 distância máxima. O ILS contorna isso com novas buscas locais, enquanto o SA precisa que $F$ termine mais próximo da distância máxima.
 
 Na versão paralela, cada thread compara a solução recebida e a sua calculando $F$ com o seu próprio $\beta$.
-
-Estas versões precisam de um processador com AVX2.
 
 #### Parâmetros
 * $\beta$ inicial = 0.2

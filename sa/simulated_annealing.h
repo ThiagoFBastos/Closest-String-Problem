@@ -98,16 +98,15 @@ private:
     int busca(Workspace &ws);
 
     // laco do SA a partir de ws.solucao; devolve o melhor fitness.
-    // Distancias guarda as distancias da solucao corrente e avalia os movimentos (com AVX2 ou escalar)
-    template <typename Distancias>
+    // NV = numero de vetores de L distancias (l / L); NV = 0 => tamanho definido em tempo de execucao
+    template <int NV>
     int anneal(Workspace &ws);
 
-    // escolhe a versao de anneal para o processador e para a instancia
+    // escolhe a especializacao de anneal para a instancia
     int busca_maximo(Workspace &ws);
 
     // mesmo laco, mas aceita os movimentos pela variacao do maximo suave F. a melhor solucao continua sendo a de
-    // menor distancia maxima. NV = numero de vetores de L distancias (l / L); NV = 0 => tamanho definido em
-    // tempo de execucao
+    // menor distancia maxima
     template <int NV>
     int anneal_suave(Workspace &ws);
 
