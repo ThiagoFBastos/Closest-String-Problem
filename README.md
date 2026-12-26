@@ -323,8 +323,20 @@ $$F(T) = \frac{1}{\beta} \ln \sum_{i=1}^{n} e^{\beta \cdot d(S_i, T)}$$
 
 A melhor solução continua sendo a de menor distância máxima.
 
+O $\beta$ cresce geometricamente, do valor inicial ao final, conforme a temperatura cai. No começo, com $\beta$ baixo, a busca considera as distâncias
+de todas as strings; no fim, com $\beta$ alto, $F$ se aproxima da distância máxima.
+
+As buscas locais de uma execução alternam entre duas formas de subir o $\beta$. Na subida tardia, usada na primeira busca, ele fica no valor inicial
+durante a primeira metade do resfriamento e só depois cresce; na outra, cresce desde o começo. A subida tardia é melhor nas strings longas, em que
+aumentar o $\beta$ cedo prende a busca acima do ótimo; a outra é melhor em algumas instâncias curtas.
+
+Na versão paralela, as threads podem estar com valores de $\beta$ diferentes, então cada uma compara a solução recebida e a sua calculando $F$ com o
+seu próprio $\beta$.
+
 #### Parâmetros
-* $\beta$ = 0.2
+* $\beta$ inicial = 0.2
+* $\beta$ final = 1.0
+* início da subida tardia = 50% do resfriamento
 * temperatura inicial = 0.03
 * temperatura final = 0.0005
 * $\rho$ = 0.99

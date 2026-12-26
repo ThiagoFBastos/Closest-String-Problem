@@ -126,6 +126,15 @@ inline bool rejeita_piora(double u, double total, double novo, double inv)
 	return u >= std::exp(-std::log(novo / total) * inv);
 }
 
+// F = ln(soma exp(beta * d_i)) / beta, com os expoentes relativos ao maximo para evitar overflow
+double maximo_suave(const unsigned short *dist, int n, double beta)
+{
+	const int maior = *std::max_element(dist, dist + n);
+	double total = 0;
+	for(int i = 0; i < n; ++i) total += std::exp(beta * (dist[i] - maior));
+	return maior + std::log(total) / beta;
+}
+
 }
 
 // caixa de entrada de uma thread: a anterior no anel escreve, a dona le e esvazia
@@ -134,7 +143,6 @@ struct Caixa
 	std::mutex mtx;
 	int fitness = std::numeric_limits<int>::max(), cnt = 0; // fitness == INT_MAX => vazia
 	char *s = nullptr;
-	double energia = 0; // maximo suave da solucao (somente em BuscaLocal::MaximoSuave)
 	unsigned short *dist = nullptr;
 
 	Caixa() = default;
@@ -170,12 +178,14 @@ struct Workspace
 {
 	char *solucao, *tmp0, *tmp1;
 	unsigned short *dist, *dist_nova; // distancias atuais e apos o movimento avaliado
-	float *peso;                      // exp(BETA * (dist - base)) de cada string (maximo suave)
+	float *peso;                      // exp(beta * (dist - base)) de cada string (maximo suave)
 	std::vector<int> mutaveis;        // copia propria: a perturbacao a embaralha
 
 	std::mt19937 gen;
 	std::uniform_real_distribution<double> p;
 	std::uniform_int_distribution<int> rnd_pos, rnd_word;
+
+	bool subida_tardia = true; // subida de beta da proxima busca local (maximo suave)
 
 	Anel *anel = nullptr; // nullptr => busca serial, sem trocas
 	int id = 0;
@@ -506,13 +516,20 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 
 	const int *mutaveis = ws.mutaveis.data();
 
-	const float SOBE = static_cast<float>(std::exp(BETA)), DESCE = static_cast<float>(std::exp(-BETA));
-	const __m256 UM = _mm256_set1_ps(1.0f), VSOBE = _mm256_set1_ps(SOBE), VDESCE = _mm256_set1_ps(DESCE);
+	const __m256 UM = _mm256_set1_ps(1.0f);
 
 	const int MAX_ITERACOES = static_cast<int>(m * cte);
 
 	for(double T = T0; T > TF_SUAVE; T *= red)
 	{
+		// crescimento geometrico de BETA_INICIAL a BETA_FINAL (em TF_SUAVE); na subida tardia beta fica em
+		// BETA_INICIAL ate a fracao INICIO_SUBIDA do resfriamento
+		const double feito = std::log(T / T0) / std::log(TF_SUAVE / T0); // 0 em T0, 1 em TF_SUAVE
+		const double subida = ws.subida_tardia ? std::max(0.0, (feito - INICIO_SUBIDA) / (1 - INICIO_SUBIDA)) : feito;
+		const double beta = BETA_INICIAL * std::pow(BETA_FINAL / BETA_INICIAL, subida);
+		const float SOBE = static_cast<float>(std::exp(beta)), DESCE = static_cast<float>(std::exp(-beta));
+		const __m256 VSOBE = _mm256_set1_ps(SOBE), VDESCE = _mm256_set1_ps(DESCE);
+
 		// pesos relativos ao maximo atual, refeitos a cada temperatura: evita overflow,
 		// erro acumulado e pesos presos em zero
 		const int base = fitness;
@@ -520,14 +537,14 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 		for(int i = 0; i < columns; ++i)
 		{
 			// lanes de preenchimento tem peso 0
-			peso[i] = i < n ? static_cast<float>(std::exp(BETA * (dist[i] - base))) : 0.0f;
+			peso[i] = i < n ? static_cast<float>(std::exp(beta * (dist[i] - base))) : 0.0f;
 			total += peso[i];
 		}
 
 		for(int v = 0; v < nv; ++v) d[v] = carrega(&dist[v * L]);
 		for(int v = 0; v < nf; ++v) pv[v] = _mm256_load_ps(&peso[v * LF]);
 
-		const double INV = 1.0 / (BETA * T);
+		const double INV = 1.0 / (beta * T);
 
 		for(int i = 0; i < MAX_ITERACOES; ++i)
 		{
@@ -550,7 +567,7 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 
 			const float novo = total + soma(vfrom) * (SOBE - 1) - soma(vto) * (1 - DESCE);
 
-			// Metropolis com delta = F(nova) - F(atual) = ln(novo / total) / BETA
+			// Metropolis com delta = F(nova) - F(atual) = ln(novo / total) / beta
 			if(novo > total && rejeita_piora(p(gen), total, novo, INV))
 				continue;
 
@@ -590,18 +607,19 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 		// dist e lido pelo anel e ao refazer os pesos na proxima temperatura
 		for(int v = 0; v < nv; ++v) guarda(&dist[v * L], d[v]);
 
-		// colaboracao no anel (somente na versao paralela): igual a local_search, mas comparando F
+		// colaboracao no anel (somente na versao paralela): igual a local_search, mas comparando F.
+		// cada thread esta em um beta e F so e comparavel com o mesmo beta: quem decide avalia as duas
+		// solucoes com o seu, a partir das distancias
 		if(anel)
 		{
-			const double energia = base + std::log(static_cast<double>(total)) / BETA;
+			const double energia = maximo_suave(dist, n, beta);
 
 			Caixa &prox = anel->caixas[(ws.id + 1) % anel->num_threads];
 			{
 				std::lock_guard<std::mutex> lock(prox.mtx);
-				if(prox.fitness == std::numeric_limits<int>::max() || energia < prox.energia)
+				if(prox.fitness == std::numeric_limits<int>::max() || energia < maximo_suave(prox.dist, n, beta))
 				{
 					prox.fitness = fitness;
-					prox.energia = energia;
 					copy_chars(prox.s, tmp1, m);
 					memcpy(prox.dist, dist, columns * sizeof(unsigned short));
 				}
@@ -612,7 +630,7 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 				std::lock_guard<std::mutex> lock(minha.mtx);
 				if(minha.fitness != std::numeric_limits<int>::max())
 				{
-					const double delta = minha.energia - energia;
+					const double delta = maximo_suave(minha.dist, n, beta) - energia;
 
 					if(delta <= 0 || p(gen) < std::exp(-delta / T))
 					{
@@ -670,6 +688,8 @@ int ILS::iterated_search(Workspace &ws)
 		copy_chars(tmp0, solucao, m);
 
 		perturb(ws, tmp0, nivel);
+
+		ws.subida_tardia = !ws.subida_tardia; // so usado pelo maximo suave
 
 		const int f = (this->*busca)(ws, tmp0, T_REINICIO);
 

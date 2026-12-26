@@ -17,9 +17,14 @@ inline constexpr int MAX_VEZES = MAX_ITER / 10;
 // alta na primeira chamada, menor nas chamadas apos a perturbacao para nao apaga-la
 inline constexpr double P0_INICIAL = 0.5, P0_REINICIO = 0.1;
 
-// busca local guiada pelo maximo suave F = ln(soma exp(BETA * d_i)) / BETA (ILS 5 a 8).
+// busca local guiada pelo maximo suave F = ln(soma exp(beta * d_i)) / beta (ILS 5 a 8).
+// beta cresce conforme a temperatura cai: baixo, F considera todas as strings; alto, aproxima a maior distancia.
 // F varia bem menos que 1 por movimento, por isso as temperaturas sao menores
-inline constexpr double BETA = 0.2, T0_SUAVE = 0.03, TF_SUAVE = 0.0005;
+inline constexpr double BETA_INICIAL = 0.2, BETA_FINAL = 1.0, T0_SUAVE = 0.03, TF_SUAVE = 0.0005;
+
+// as buscas locais alternam entre duas subidas de beta: a tardia, que so comeca depois desta fracao do
+// resfriamento (melhor em strings longas), e a que comeca em T0 (melhor em algumas strings curtas)
+inline constexpr double INICIO_SUBIDA = 0.5;
 
 // criterio que guia a busca local
 enum class BuscaLocal
