@@ -52,7 +52,7 @@ struct Anel
 {
     int num_threads;
     std::unique_ptr<Caixa[]> caixas;
-    std::atomic<bool> otimo{false}; // alguma thread atingiu o limite inferior (somente no maximo suave)
+    std::atomic<bool> otimo{false}; // alguma thread atingiu o limite inferior
 
     Anel(const Config &cfg, int num_threads)
         : num_threads(num_threads)
@@ -149,9 +149,11 @@ void Config::load(const char *filename)
     rnd_word = std::uniform_int_distribution<int>(0, n - 1);
 
 	fs.close();
+
+    prepara();
 }
 
-void Config::prepara_suave()
+void Config::prepara()
 {
     // as distancias sao guardadas em 16 bits
     if(m >= 65535)
@@ -191,7 +193,7 @@ SimulatedAnnealing::SimulatedAnnealing(std::unique_ptr<Config> cfg, Criterio cri
     : _config(std::move(cfg))
     , _criterio(criterio)
 {
-    if(_criterio == Criterio::MaximoSuave) _config->prepara_suave();
+
 }
 
 void SimulatedAnnealing::run()
@@ -245,13 +247,156 @@ void SimulatedAnnealing::run_parallel(int num_threads)
 
 int SimulatedAnnealing::busca(Workspace &ws)
 {
-    return _criterio == Criterio::MaximoSuave ? busca_suave(ws) : anneal(ws);
+    ws.fitness = _criterio == Criterio::MaximoSuave ? busca_suave(ws) : busca_maximo(ws);
+
+    // as demais threads param na proxima troca
+    if(ws.anel && ws.fitness <= _config->lb) ws.anel->otimo = true;
+
+    return ws.fitness;
 }
 
+// distancias da solucao corrente usadas por anneal. um movimento troca from por to na posicao pos:
+// avalia devolve a maior distancia depois dele e aplica efetiva o ultimo movimento avaliado
+#ifdef __AVX2__
+
+namespace
+{
+
+using V = __m256i;
+
+inline V carrega(const void *ptr) { return _mm256_load_si256(static_cast<const V*>(ptr)); }
+
+inline void guarda(void *ptr, V v) { _mm256_store_si256(static_cast<V*>(ptr), v); }
+
+inline V set(int x) { return _mm256_set1_epi16(static_cast<short>(x)); }
+
+// NV = numero de vetores de L distancias (l / L); NV = 0 => tamanho definido em tempo de execucao
+template <int NV>
+class DistanciasAVX2
+{
+public:
+    DistanciasAVX2(const Config &cfg, const std::vector<int> &dist)
+        : w(cfg.w.get())
+        , l(cfg.l)
+        , nv(NV > 0 ? NV : cfg.l / L)
+        , buf(aloca<unsigned short>(cfg.l))
+        , buf_nova(NV > 0 ? nullptr : aloca<unsigned short>(cfg.l))
+    {
+        recebe(dist);
+    }
+
+    // cada distancia muda no maximo +-1, logo o novo maximo e fitness+1, fitness ou fitness-1.
+    // as lanes de preenchimento tem distancia 0 e nao interferem, pois fitness >= 1 durante a busca
+    int avalia(int pos, char from, char to, int fitness)
+    {
+        const int cnt = NV > 0 ? NV : nv;
+        const unsigned short *row = &w[static_cast<std::size_t>(pos) * l];
+        const V FROM = set((unsigned char)from), TO = set((unsigned char)to);
+        const V UP = set(fitness + 1), EQ = set(fitness);
+        const V *d = atual();
+        V *nd = nova();
+        V up = _mm256_setzero_si256(), eq = _mm256_setzero_si256();
+
+        for(int v = 0; v < cnt; ++v)
+        {
+            const V D = carrega(row + v * L);
+            const V x = _mm256_add_epi16(d[v], _mm256_sub_epi16(_mm256_cmpeq_epi16(TO, D), _mm256_cmpeq_epi16(FROM, D)));
+            nd[v] = x;
+            up = _mm256_or_si256(up, _mm256_cmpeq_epi16(x, UP));
+            eq = _mm256_or_si256(eq, _mm256_cmpeq_epi16(x, EQ));
+        }
+
+        if(!_mm256_testz_si256(up, up)) return fitness + 1;
+        return _mm256_testz_si256(eq, eq) ? fitness - 1 : fitness;
+    }
+
+    void aplica(int, char, char)
+    {
+        const int cnt = NV > 0 ? NV : nv;
+        for(int v = 0; v < cnt; ++v) atual()[v] = nova()[v];
+    }
+
+    // copia as distancias para dest (n elementos)
+    void envia(std::vector<int> &dest)
+    {
+        for(int v = 0; v < nv; ++v) guarda(&buf[v * L], atual()[v]);
+        std::copy(buf.get(), buf.get() + dest.size(), dest.begin());
+    }
+
+    // substitui as distancias pelas de orig (n elementos)
+    void recebe(const std::vector<int> &orig)
+    {
+        std::copy(orig.begin(), orig.end(), buf.get());
+        for(int v = 0; v < nv; ++v) atual()[v] = carrega(&buf[v * L]);
+    }
+
+private:
+    // com NV fixo as distancias ficam em registradores; no caso geral usam os buffers
+    V* atual() { return NV > 0 ? reg_d : reinterpret_cast<V*>(buf.get()); }
+    V* nova() { return NV > 0 ? reg_nd : reinterpret_cast<V*>(buf_nova.get()); }
+
+    const unsigned short *w;
+    int l, nv;
+    V reg_d[NV > 0 ? NV : 1], reg_nd[NV > 0 ? NV : 1];
+    Alinhado<unsigned short> buf, buf_nova;
+};
+
+}
+
+#else
+
+namespace
+{
+
+class DistanciasEscalar
+{
+public:
+    DistanciasEscalar(const Config &cfg, const std::vector<int> &dist)
+        : word_t(cfg.word_t)
+        , n(cfg.n)
+        , d(dist)
+    {
+
+    }
+
+    int avalia(int pos, char from, char to, int) const
+    {
+        const auto& col = word_t[pos];
+        int fit {};
+        for(int i = 0; i < n; ++i)
+            fit = std::max(fit, d[i] + (col[i] == from) - (col[i] == to));
+        return fit;
+    }
+
+    void aplica(int pos, char from, char to)
+    {
+        const auto& col = word_t[pos];
+        for(int i = 0; i < n; ++i)
+            d[i] += (col[i] == from) - (col[i] == to);
+    }
+
+    // copia as distancias para dest (n elementos)
+    void envia(std::vector<int> &dest) const { std::copy(d.begin(), d.end(), dest.begin()); }
+
+    // substitui as distancias pelas de orig (n elementos)
+    void recebe(const std::vector<int> &orig) { std::copy(orig.begin(), orig.end(), d.begin()); }
+
+private:
+    const std::vector<std::string> &word_t;
+    int n;
+    std::vector<int> d;
+};
+
+}
+
+#endif
+
+template <typename Distancias>
 int SimulatedAnnealing::anneal(Workspace &ws)
 {
     const int n = _config->n;
     const int m = _config->m;
+    const int lb = _config->lb;
     const auto& word_t = _config->word_t;
     const auto& mutaveis = _config->mutaveis;
     auto& dist = ws.dist;
@@ -279,11 +424,9 @@ int SimulatedAnnealing::anneal(Workspace &ws)
 	int bestfit = fitness;
 
     // sem colunas mutaveis so existe uma solucao possivel com caracteres das colunas
-    if(mutaveis.empty())
-    {
-        ws.fitness = bestfit;
-        return bestfit;
-    }
+    if(bestfit <= lb || mutaveis.empty()) return bestfit;
+
+    Distancias distancias(*_config, dist);
 
 	while(T > zero)
     {
@@ -294,15 +437,12 @@ int SimulatedAnnealing::anneal(Workspace &ws)
             const int pos = mutaveis[rnd_pos(gen)];
             const int idx = rnd_word(gen);
 
-			int fit {};
 			const char from = candidato[pos], to = word_t[pos][idx];
 
             if(from == to)
                 continue;
-			
-			for(int i = 0; i < n; ++i)
-				fit = std::max(fit, dist[i] + (word_t[pos][i] == from) - (word_t[pos][i] == to));
-			
+
+			const int fit = distancias.avalia(pos, from, to, fitness);
 			const int delta = fit - fitness;
 				
 			if(delta <= 0 || p(gen) < THRESHOLD)
@@ -314,10 +454,10 @@ int SimulatedAnnealing::anneal(Workspace &ws)
                 {
 					bestfit = fit;
 					std::copy(candidato.begin(), candidato.end(), solucao.begin());
+					if(bestfit <= lb) return bestfit; // otimo comprovado
 				}
 
-				for(int i = 0; i < n; ++i)
-					dist[i] += (word_t[pos][i] == from) - (word_t[pos][i] == to);
+				distancias.aplica(pos, from, to);
 			}
 		}
 
@@ -332,7 +472,7 @@ int SimulatedAnnealing::anneal(Workspace &ws)
                 {
                     prox.fitness = fitness;
                     std::copy(candidato.begin(), candidato.end(), prox.s.begin());
-                    std::copy(dist.begin(), dist.end(), prox.dist.begin());
+                    distancias.envia(prox.dist);
                 }
             }
 
@@ -347,7 +487,7 @@ int SimulatedAnnealing::anneal(Workspace &ws)
                     {
                         fitness = minha.fitness;
                         std::copy(minha.s.begin(), minha.s.end(), candidato.begin());
-                        std::copy(minha.dist.begin(), minha.dist.end(), dist.begin());
+                        distancias.recebe(minha.dist);
                         if(fitness < bestfit)
                         {
                             bestfit = fitness;
@@ -357,27 +497,33 @@ int SimulatedAnnealing::anneal(Workspace &ws)
                     minha.fitness = std::numeric_limits<int>::max();
                 }
             }
+
+            if(bestfit <= lb || anel->otimo) return bestfit;
         }
 
 		T *= red;
 	}
 
-    ws.fitness = bestfit;
     return bestfit;
 }
 
 #ifdef __AVX2__
 
+int SimulatedAnnealing::busca_maximo(Workspace &ws)
+{
+    // especializa para o numero de vetores de distancias (ate 4 => n <= 64)
+    switch(_config->l / L)
+    {
+        case 1:  return anneal<DistanciasAVX2<1>>(ws);
+        case 2:  return anneal<DistanciasAVX2<2>>(ws);
+        case 3:  return anneal<DistanciasAVX2<3>>(ws);
+        case 4:  return anneal<DistanciasAVX2<4>>(ws);
+        default: return anneal<DistanciasAVX2<0>>(ws);
+    }
+}
+
 namespace
 {
-
-using V = __m256i;
-
-inline V carrega(const void *ptr) { return _mm256_load_si256(static_cast<const V*>(ptr)); }
-
-inline void guarda(void *ptr, V v) { _mm256_store_si256(static_cast<V*>(ptr), v); }
-
-inline V set(int x) { return _mm256_set1_epi16(static_cast<short>(x)); }
 
 inline float soma(__m256 v)
 {
@@ -606,20 +752,20 @@ int SimulatedAnnealing::busca_suave(Workspace &ws)
     // especializa para o numero de vetores de distancias (ate 4 => n <= 64)
     switch(_config->l / L)
     {
-        case 1:  ws.fitness = anneal_suave<1>(ws); break;
-        case 2:  ws.fitness = anneal_suave<2>(ws); break;
-        case 3:  ws.fitness = anneal_suave<3>(ws); break;
-        case 4:  ws.fitness = anneal_suave<4>(ws); break;
-        default: ws.fitness = anneal_suave<0>(ws); break;
+        case 1:  return anneal_suave<1>(ws);
+        case 2:  return anneal_suave<2>(ws);
+        case 3:  return anneal_suave<3>(ws);
+        case 4:  return anneal_suave<4>(ws);
+        default: return anneal_suave<0>(ws);
     }
-
-    // as demais threads param na proxima troca
-    if(ws.anel && ws.fitness <= _config->lb) ws.anel->otimo = true;
-
-    return ws.fitness;
 }
 
 #else
+
+int SimulatedAnnealing::busca_maximo(Workspace &ws)
+{
+    return anneal<DistanciasEscalar>(ws);
+}
 
 int SimulatedAnnealing::busca_suave(Workspace &)
 {

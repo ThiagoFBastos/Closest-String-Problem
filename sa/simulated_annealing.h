@@ -62,7 +62,7 @@ public:
 	std::vector<std::string> word_t;
 	std::vector<char> alpha;
 
-	// preenchidos por prepara_suave
+	// preenchidos por prepara
 	int l = 0;                  // n arredondado para um multiplo de L
 	int lb = 0;                 // limite inferior: max_{i<j} ceil(d(S_i, S_j) / 2)
 	Alinhado<unsigned short> w; // word_t com l caracteres de 16 bits por coluna
@@ -74,11 +74,11 @@ public:
 	// escreve em solucao (m caracteres) a solucao inicial usando o gerador gen
 	virtual void initial_solution(std::string& solucao, std::mt19937 &gen) = 0;
 
-	// calcula os dados usados somente pelo criterio do maximo suave
-	void prepara_suave();
-
 private:
 	void load(const char* filename);
+
+	// calcula o limite inferior e as colunas alinhadas para SIMD
+	void prepara();
 };
 
 class SimulatedAnnealing
@@ -94,11 +94,16 @@ public:
 
 private:
 
-    // executa o SA do criterio escolhido
+    // executa o SA do criterio escolhido; devolve o melhor fitness (tambem em ws.fitness)
     int busca(Workspace &ws);
 
-    // laco do SA a partir de ws.solucao; devolve o melhor fitness (tambem em ws.fitness)
+    // laco do SA a partir de ws.solucao; devolve o melhor fitness.
+    // Distancias guarda as distancias da solucao corrente e avalia os movimentos (com AVX2 ou escalar)
+    template <typename Distancias>
     int anneal(Workspace &ws);
+
+    // escolhe a versao de anneal para o processador e para a instancia
+    int busca_maximo(Workspace &ws);
 
     // mesmo laco, mas aceita os movimentos pela variacao do maximo suave F. a melhor solucao continua sendo a de
     // menor distancia maxima. NV = numero de vetores de L distancias (l / L); NV = 0 => tamanho definido em
