@@ -13,6 +13,11 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+
+#ifndef __AVX2__
+#error "o ILS precisa de AVX2: compile com -mavx2 ou -march=native em um processador com suporte"
+#endif
+
 #include <immintrin.h>
 
 namespace csp
@@ -30,7 +35,7 @@ T* aligned_alloc_or_die(std::size_t bytes)
 	if(posix_memalign(&ptr, ALIGNMENT, bytes) != 0)
 	{
 		std::cerr << "falha ao alocar memoria\n";
-		exit(1);
+		std::exit(EXIT_FAILURE);
 	}
 	return static_cast<T*>(ptr);
 }
@@ -38,7 +43,7 @@ T* aligned_alloc_or_die(std::size_t bytes)
 void erro_instancia(const char *filename, const char *motivo)
 {
 	std::cerr << "instancia " << filename << " invalida: " << motivo << '\n';
-	exit(1);
+	std::exit(EXIT_FAILURE);
 }
 
 inline V carrega(const void *ptr) { return _mm256_load_si256(static_cast<const V*>(ptr)); }
@@ -215,12 +220,12 @@ struct Workspace
 
 	~Workspace()
 	{
-		if(solucao) free(solucao);
-		if(tmp0) free(tmp0);
-		if(tmp1) free(tmp1);
-		if(dist) free(dist);
-		if(dist_nova) free(dist_nova);
-		if(peso) free(peso);
+		if(solucao) std::free(solucao);
+		if(tmp0) std::free(tmp0);
+		if(tmp1) std::free(tmp1);
+		if(dist) std::free(dist);
+		if(dist_nova) std::free(dist_nova);
+		if(peso) std::free(peso);
 	}
 };
 
