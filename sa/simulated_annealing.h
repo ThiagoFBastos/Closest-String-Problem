@@ -9,16 +9,18 @@
 namespace csp
 {
 
-inline constexpr double zero = 1e-3;
-inline constexpr double red = 0.99;
-inline constexpr double TMAX = 500;
+// SA 1 a 4: cada movimento muda a maior distancia em no maximo 1, por isso com T acima de 1 pioras demais sao aceitas
+// e a busca quase nao progride
+inline constexpr double zero = 0.03;
+inline constexpr double red = 0.9982;
+inline constexpr double TMAX = 0.3;
 
 // SA guiado pelo maximo suave F = ln(soma exp(beta * d_i)) / beta (SA 5 a 8), como a busca local do ILS 5 a 8.
 // beta cresce conforme a temperatura cai: baixo, F considera todas as strings; alto, aproxima a maior distancia.
 // o beta final e maior que o do ILS porque ha um unico resfriamento: nao ha outra busca para escapar quando o
 // minimo de F nao coincide com a menor distancia maxima.
 // F varia bem menos que 1 por movimento, por isso as temperaturas sao menores
-inline constexpr double BETA_INICIAL = 0.2, BETA_FINAL = 2.0, T0_SUAVE = 0.03, TF_SUAVE = 0.0005;
+inline constexpr double BETA_INICIAL = 0.2, BETA_FINAL = 2.0, T0_SUAVE = 0.03, TF_SUAVE = 0.0005, RED_SUAVE = 0.99;
 
 // movimentos por temperatura = VEZES_M * m; no total, quase o mesmo numero de movimentos do SA 1 a 4
 inline constexpr int VEZES_M = 3;

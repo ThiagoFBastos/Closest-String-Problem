@@ -1,4 +1,4 @@
-# Closest String Problem
+# Closest String Problem (Documentação desatualizada)
 
 Seja $S$ uma sequência de cadeias { $S_1$, $S_2$, $S_3$, ... , $S_n$ } com $|S_i|$ = $m$ que possuem caracteres de um alfabeto $\Sigma$. O problema da string mais próxima consiste em encontrar uma cadeia T também de comprimento m, em que a maior distância de Hamming entre $T$ e todas as cadeias da entrada $S$ é mínima, ou seja, $T$ = $argmin_T$ ${max_{1 \le i \le n}{d(S_i, T)}}$
 
@@ -93,9 +93,11 @@ número real entre [0, 1] é gerado (linha 14).
 Algoritmos de solução inicial 1, 2, 3 e 4
 
 ### Parâmetros
-* $\epsilon$ = $10^{-3}$
-* $\rho$ = $0.99$
-* $T_0$ = 500
+* $\epsilon$ = $0.03$
+* $\rho$ = $0.9982$
+* $T_0$ = $0.3$
+
+As tabelas das versões 1 a 4 abaixo, serial e paralela, foram obtidas com os valores anteriores: $\epsilon$ = $10^{-3}$, $\rho$ = $0.99$ e $T_0$ = 500.
 
 ### Implementação
 Em todas as versões, a execução termina antes do fim do resfriamento se a solução atingir o limite inferior

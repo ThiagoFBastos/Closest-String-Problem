@@ -563,7 +563,7 @@ int SimulatedAnnealing::anneal_suave(Workspace &ws)
 
     const __m256 UM = _mm256_set1_ps(1.0f);
 
-    for(double T = T0_SUAVE; T > TF_SUAVE; T *= red)
+    for(double T = T0_SUAVE; T > TF_SUAVE; T *= RED_SUAVE)
     {
         // crescimento geometrico de BETA_INICIAL (em T0_SUAVE) a BETA_FINAL (em TF_SUAVE)
         const double feito = std::log(T / T0_SUAVE) / std::log(TF_SUAVE / T0_SUAVE);
