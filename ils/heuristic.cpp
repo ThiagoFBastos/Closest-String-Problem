@@ -179,6 +179,78 @@ struct Anel
 	}
 };
 
+// movimentos possiveis a partir de uma solucao e quanto cada um muda a distancia de cada string
+struct Refino
+{
+	struct Movimento { int coluna; char to; }; // coluna: indice em Config::mutaveis
+
+	const Config &cfg;
+	const int passo; // bytes por movimento em delta: n arredondado para vetores completos
+
+	std::vector<char> caracteres; // caracteres distintos de cada coluna mutavel, em sequencia
+	std::vector<int> ini;         // inicio de cada coluna em caracteres
+	std::vector<Movimento> mov;   // mov[0] e nulo: o par (a, 0) equivale a uma troca so
+
+	char *delta;        // variacoes (-1, 0 ou +1), passo bytes por movimento
+	char *folga, *soma; // dist - fitness de cada string, antes e depois do primeiro movimento do par
+
+	Refino(const Config &cfg)
+		: cfg(cfg)
+		, passo((cfg.n + ALIGNMENT - 1) / ALIGNMENT * ALIGNMENT)
+		, ini(1, 0)
+	{
+		for(const int j : cfg.mutaveis)
+		{
+			std::string col(&cfg.word[j * cfg.l], cfg.n);
+			std::sort(col.begin(), col.end());
+			col.erase(std::unique(col.begin(), col.end()), col.end());
+			caracteres.insert(caracteres.end(), col.begin(), col.end());
+			ini.push_back(static_cast<int>(caracteres.size()));
+		}
+
+		// cada coluna tem um movimento a menos que caracteres: o atual da solucao nao conta
+		mov.assign(caracteres.size() - cfg.mutaveis.size() + 1, {-1, 0});
+
+		const std::size_t bytes = mov.size() * passo;
+		delta = aligned_alloc_or_die<char>(bytes);
+		folga = aligned_alloc_or_die<char>(passo);
+		soma  = aligned_alloc_or_die<char>(passo);
+		memset(delta, 0, bytes);
+		memset(folga, -3, passo); // lanes de preenchimento: nem somando 2 chegam a 0
+	}
+
+	Refino(const Refino&) = delete;
+	Refino& operator=(const Refino&) = delete;
+
+	~Refino()
+	{
+		if(delta) std::free(delta);
+		if(folga) std::free(folga);
+		if(soma) std::free(soma);
+	}
+
+	char* variacoes(int k) { return &delta[static_cast<std::size_t>(k) * passo]; }
+
+	// refaz os movimentos de uma coluna para o caractere atual de s
+	void monta(int coluna, const char *s)
+	{
+		const int j = cfg.mutaveis[coluna];
+		const unsigned short *row = &cfg.w[j * cfg.l];
+		const unsigned short from = static_cast<unsigned short>(s[j]);
+		int k = ini[coluna] - coluna + 1;
+
+		for(int q = ini[coluna]; q < ini[coluna + 1]; ++q)
+		{
+			const unsigned short to = static_cast<unsigned short>(caracteres[q]);
+			if(to == from) continue;
+
+			char *var = variacoes(k);
+			for(int i = 0; i < cfg.n; ++i) var[i] = static_cast<char>((row[i] == from) - (row[i] == to));
+			mov[k++] = {coluna, caracteres[q]};
+		}
+	}
+};
+
 struct Workspace
 {
 	char *solucao, *tmp0, *tmp1;
@@ -191,6 +263,8 @@ struct Workspace
 	std::uniform_int_distribution<int> rnd_pos, rnd_word;
 
 	bool subida_tardia = true; // subida de beta da proxima busca local (maximo suave)
+
+	std::unique_ptr<Refino> refino; // criado no primeiro uso: nem toda versao refina
 
 	Anel *anel = nullptr; // nullptr => busca serial, sem trocas
 	int id = 0;
@@ -661,6 +735,104 @@ int ILS::local_search_suave(Workspace &ws, char *s, double T0)
 	return bestfit;
 }
 
+int ILS::refina(Workspace &ws, char *s, int fitness)
+{
+	const Config &cfg = *_config;
+	const int n = cfg.n;
+	const int m = cfg.m;
+	const int lb = cfg.lb;
+	unsigned short *dist = ws.dist;
+
+	if(fitness <= lb || cfg.mutaveis.empty()) return fitness;
+
+	if(!ws.refino) ws.refino = std::make_unique<Refino>(cfg);
+
+	Refino &ref = *ws.refino;
+	const int passo = ref.passo;
+	const int total = static_cast<int>(ref.mov.size());
+	char *folga = ref.folga, *soma = ref.soma;
+
+	for(int c = 0; c < static_cast<int>(cfg.mutaveis.size()); ++c) ref.monta(c, s);
+
+	memset(dist, 0, cfg.l * sizeof(unsigned short));
+	for(int j = 0; j < m; ++j)
+	{
+		const unsigned short *row = &cfg.w[j * cfg.l];
+		const unsigned short c = static_cast<unsigned char>(s[j]);
+		for(int i = 0; i < n; ++i) dist[i] += row[i] != c;
+	}
+
+	int cnt;
+
+	// um par soma no maximo 2 a cada distancia: folgas abaixo de -3 nao fazem diferenca
+	const auto atualiza_folga = [&]
+	{
+		fitness = *std::max_element(dist, dist + n);
+		cnt = static_cast<int>(std::count(dist, dist + n, fitness));
+		for(int i = 0; i < n; ++i) folga[i] = static_cast<char>(std::max(dist[i] - fitness, -3));
+	};
+
+	atualiza_folga();
+
+	const V ZERO = _mm256_setzero_si256();
+	long long pares = static_cast<long long>(PARES_REFINO) * m;
+
+	// percorre os movimentos em circulo, a partir de um sorteado, ate uma volta completa sem melhora
+	int a = std::uniform_int_distribution<int>(1, total - 1)(ws.gen);
+
+	for(int sem_melhora = 0; sem_melhora < total - 1 && pares > 0 && fitness > lb; ++sem_melhora, a = a + 1 < total ? a + 1 : 1)
+	{
+		const char *va = ref.variacoes(a);
+
+		// um dos dois movimentos precisa aproximar alguma string na maior distancia: exige que seja o primeiro
+		int aproxima = 0;
+		for(int v = 0; v < passo; v += ALIGNMENT)
+		{
+			const V F = carrega(&folga[v]), A = carrega(&va[v]);
+			aproxima |= _mm256_movemask_epi8(_mm256_and_si256(_mm256_cmpeq_epi8(F, ZERO), A));
+			guarda(&soma[v], _mm256_add_epi8(F, A));
+		}
+
+		if(!aproxima) continue;
+
+		for(int b = 0; b < total && pares > 0; ++b, --pares)
+		{
+			const char *vb = ref.variacoes(b);
+			int acima = 0, no_maximo = 0; // strings acima da maior distancia atual e exatamente nela
+
+			for(int v = 0; v < passo; v += ALIGNMENT)
+			{
+				const V nova = _mm256_add_epi8(carrega(&soma[v]), carrega(&vb[v]));
+				acima |= _mm256_movemask_epi8(_mm256_cmpgt_epi8(nova, ZERO));
+				no_maximo += __builtin_popcount(static_cast<unsigned>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(nova, ZERO))));
+			}
+
+			if(acima || no_maximo >= cnt) continue;
+
+			const Refino::Movimento ma = ref.mov[a], mb = ref.mov[b];
+
+			if(ma.coluna == mb.coluna) continue;
+
+			for(int i = 0; i < n; ++i) dist[i] += va[i] + vb[i];
+
+			s[cfg.mutaveis[ma.coluna]] = ma.to;
+			ref.monta(ma.coluna, s);
+
+			if(b > 0)
+			{
+				s[cfg.mutaveis[mb.coluna]] = mb.to;
+				ref.monta(mb.coluna, s);
+			}
+
+			atualiza_folga();
+			sem_melhora = -1;
+			break;
+		}
+	}
+
+	return fitness;
+}
+
 int ILS::iterated_search(Workspace &ws)
 {
 	// solucao e tmp0 sao trocados durante o laco; o resultado final volta para ws.solucao
@@ -674,6 +846,9 @@ int ILS::iterated_search(Workspace &ws)
 	const double T_INICIAL = suave ? T0_SUAVE : -1.0 / std::log(P0_INICIAL);
 	const double T_REINICIO = suave ? T0_SUAVE : -1.0 / std::log(P0_REINICIO);
 
+	// o maximo suave ja termina em solucoes que o refino nao melhora, e com o anel o ganho nao e consistente
+	const bool refinar = !suave && !anel;
+
 	// especializa a busca local para o numero de vetores de distancias (ate 4 => n <= 64)
 	int (ILS::*busca)(Workspace&, char*, double);
 	switch(_config->l / L)
@@ -686,6 +861,8 @@ int ILS::iterated_search(Workspace &ws)
 	}
 
 	int fitness = (this->*busca)(ws, solucao, T_INICIAL);
+	if(refinar) fitness = refina(ws, solucao, fitness);
+
 	int nivel = 1, vezes = 1;
 
 	for(int k = 0; k < MAX_ITER && fitness > lb && !(anel && anel->otimo); )
@@ -696,7 +873,8 @@ int ILS::iterated_search(Workspace &ws)
 
 		ws.subida_tardia = !ws.subida_tardia; // so usado pelo maximo suave
 
-		const int f = (this->*busca)(ws, tmp0, T_REINICIO);
+		int f = (this->*busca)(ws, tmp0, T_REINICIO);
+		if(refinar) f = refina(ws, tmp0, f);
 
 		// empates sao aceitos para caminhar pelos platos, mas so melhora estrita reinicia os contadores
 		if(f <= fitness) std::swap(tmp0, solucao);

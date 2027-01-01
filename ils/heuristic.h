@@ -26,6 +26,10 @@ inline constexpr double BETA_INICIAL = 0.2, BETA_FINAL = 1.0, T0_SUAVE = 0.03, T
 // resfriamento (melhor em strings longas), e a que comeca em T0 (melhor em algumas strings curtas)
 inline constexpr double INICIO_SUBIDA = 0.5;
 
+// hill climbing apos cada busca local dos ILS 1 a 4 seriais, trocando um ou dois caracteres por vez.
+// avalia no maximo PARES_REFINO * m pares por busca, para custar pouco perto do annealing
+inline constexpr int PARES_REFINO = 2000;
+
 // criterio que guia a busca local
 enum class BuscaLocal
 {
@@ -96,6 +100,10 @@ private:
 	// a melhor solucao continua sendo a de menor distancia maxima
 	template <int NV>
 	int local_search_suave(Workspace &ws, char *s, double T0);
+
+	// hill climbing a partir de s: aplica pares de trocas que diminuem (maior distancia, numero de strings nela)
+	// ate nao haver mais nenhum ou acabar o orcamento de pares. devolve a nova maior distancia
+	int refina(Workspace &ws, char *s, int fitness);
 
 	void perturb(Workspace &ws, char *s, int nivel);
 
